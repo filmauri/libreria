@@ -81,4 +81,4 @@ La lettura dei codici a barre usa il `BarcodeDetector` del browser dove c'è, al
 
 ## Crediti
 
-L'idea e l'elenco delle funzioni vengono da [home-library](https://github.com/tommasoperitoree/home-library). I dati dei libri vengono dal [catalogo SBN](https://opac.sbn.it), da [Open Library](https://openlibrary.org) e da [Google Books](https://books.google.com).
+L'idea e l'elenco delle funzioni vengono da esigenze personali e a delle chiacchierate con [Tommaso Peritore](https://github.com/tommasoperitoree/). I dati dei libri vengono dal [catalogo SBN](https://opac.sbn.it), da [Open Library](https://openlibrary.org) e da [Google Books](https://books.google.com).
