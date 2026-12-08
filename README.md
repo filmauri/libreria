@@ -1,84 +1,84 @@
 # Libreria
 
-Il catalogo dei libri di casa, da usare sul telefono come un'app. I dati stanno in un Google Sheet che resta tuo.
+A catalogue of the books at home that you use on your phone like an app. The data lives in a Google Sheet that stays yours. The interface is in Italian.
 
-**App:** https://filmauri.github.io/libreria/ · **Prova senza foglio:** https://filmauri.github.io/libreria/?demo
+**App:** https://filmauri.github.io/libreria/ · **Try it without a sheet:** https://filmauri.github.io/libreria/?demo
 
-![La libreria, la scheda di un libro e i prestiti sul telefono](docs/telefono.png)
+![The library, a book's page and the loans on a phone](docs/telefono.png)
 
-## Cosa fa
+## What it does
 
-Un libro si aggiunge in quattro modi. Si può passare il codice a barre davanti alla fotocamera, anche uno dopo l'altro, e ogni libro letto finisce nello scaffale scelto. Si può fotografare il retro del libro, scrivere l'ISBN oppure dettarlo a voce. Titolo, autore, editore, anno, lingua e argomenti arrivano dal catalogo SBN delle biblioteche italiane, con Open Library e Google Books come riserva. Se un libro non è in nessun catalogo, i dati si scrivono a mano.
+You can add a book in four ways. You can hold its barcode up to the camera, even one book after another, and each one goes on the shelf you picked. You can photograph the back cover, type the ISBN or read it out loud. Title, author, publisher, year, language and subjects come from SBN, the union catalogue of Italian libraries, with Open Library and Google Books as fallbacks. If a book is in none of them, you fill in the details by hand.
 
-La libreria si sfoglia per copertine o come elenco. Si ordina per autore, titolo o data di aggiunta, e si filtra per scaffale, lingua e libri in casa o prestati. Si cerca per titolo, autore, ISBN o scaffale, con un indice dalla A alla Z sul lato. Ogni libro ha una scheda che dice dove sta e chi lo ha in mano. Dalla scheda lo si prende, lo si rimette a posto (l'app propone lo scaffale da cui viene), lo si presta con una data di rientro e lo si segna come letto. Si possono contare le copie e aggiungerne una in un altro scaffale.
+You can browse the library as a grid of covers or as a list. You can sort it by author, title or date added, and filter it by shelf, language, and whether a book is at home or lent out. You can search by title, author, ISBN or shelf, with an A–Z index on the side. Every book has its own page that says where it belongs and who has it. From there you can take a book, put it back (the app suggests the shelf it came from), lend it with a return date, and mark it as read. You can also count copies and add a copy on a different shelf.
 
-La scheda Prestiti mostra cosa è fuori casa, chi l'ha prestato e a chi, e segnala i ritardi. La scheda Persone raccoglie quello che ognuno ha in mano, ha prestato e ha letto. Ogni dispositivo ricorda chi lo usa. L'app funziona anche senza rete, mostrando l'ultima copia scaricata, e si installa sulla schermata Home come un'app vera.
+The Loans tab shows what is out of the house, who lent it to whom, and which loans are overdue. The People tab shows what each person has, has lent and has read. Each device remembers who is using it. The app works offline from the last copy it downloaded, and it can be added to the home screen like a real app.
 
-![La libreria sul computer, in modalità scura](docs/computer.png)
+![The library on a computer, in dark mode](docs/computer.png)
 
-## Come funziona
+## How it works
 
-L'app è una pagina web statica pubblicata con GitHub Pages: niente build, niente dipendenze, niente server da mantenere. Come archivio usa un Google Sheet con quattro schede: Libri, Prestiti, Persone e Scaffali. Uno script Google Apps Script collegato al foglio fa da server. Legge e scrive le righe, cerca gli ISBN nei cataloghi e risponde all'app.
+The app is a static web page published with GitHub Pages. It has no build step, no dependencies and no server to look after. Its storage is a Google Sheet with four tabs: Libri (books), Prestiti (loans), Persone (people) and Scaffali (shelves). A Google Apps Script bound to the sheet acts as the server. It reads and writes rows, looks up ISBNs in the catalogues, and answers the app.
 
-L'app parla con lo script attraverso l'indirizzo della sua pubblicazione come app web. Ogni richiesta porta con sé una chiave segreta, che lo script genera la prima volta e che solo il link di collegamento contiene. La chiave non compare mai nel codice di questa repo.
+The app talks to the script through the URL of its web app deployment. Every request carries a secret key. The script generates the key the first time it runs, and only the connection link contains it. The key never appears in this repository.
 
 ```
-index.html             la pagina
-app.js                 tutta la logica dell'app
-style.css              l'aspetto, in stile iOS, chiaro e scuro
-sw.js                  service worker: apre l'app anche offline
-manifest.webmanifest   nome e icone per l'installazione
-icon.svg, icon-*.png   icone
-apps-script/Code.gs    lo script da incollare nel foglio
-docs/                  immagini di questo README
+index.html             the page
+app.js                 all of the app's logic
+style.css              the look, iOS style, light and dark
+sw.js                  service worker: opens the app offline
+manifest.webmanifest   name and icons for installing
+icon.svg, icon-*.png   icons
+apps-script/Code.gs    the script to paste into the sheet
+docs/                  images for this README
 ```
 
-## Installazione
+## Setup
 
-Si fa una volta sola, dal computer, e richiede una decina di minuti.
+You do this once, on a computer, and it takes about ten minutes. The labels below are those of Google's English interface. The script's own menu is in Italian.
 
-### 1. Il foglio e lo script
+### 1. The sheet and the script
 
-Crea un Google Sheet vuoto e dagli un nome qualsiasi. Dal menu Estensioni apri Apps Script. Nell'editor cancella il contenuto di `Codice.gs`, incolla tutto [`apps-script/Code.gs`](apps-script/Code.gs) e salva.
+Create an empty Google Sheet and give it any name. Open Extensions → Apps Script. In the editor, delete the contents of `Code.gs`, paste in all of [`apps-script/Code.gs`](apps-script/Code.gs), and save.
 
-Nella barra in alto scegli la funzione `setup` e premi Esegui. Google chiede di autorizzare lo script. Premi «Rivedi autorizzazioni» e scegli il tuo account. Alla schermata «Google non ha verificato questa app» premi «Avanzate», poi «Vai a … (non sicuro)», infine «Consenti». L'avviso compare perché lo script è tuo e non è passato da una verifica di Google: lavora solo su questo foglio. Nel foglio compaiono le quattro schede, e lo script si salva la chiave segreta.
+In the toolbar, pick the `setup` function and click Run. Google asks you to authorise the script. Click "Review permissions" and choose your account. On the "Google hasn't verified this app" screen, click "Advanced", then "Go to … (unsafe)", then "Allow". The warning appears because the script is yours and has not been through Google's review: it only works on this sheet. The four tabs appear in the sheet, and the script stores its secret key.
 
-### 2. La pubblicazione come app web
+### 2. Deploying it as a web app
 
-Sempre nell'editor premi «Esegui il deployment», poi «Nuovo deployment». Con l'ingranaggio scegli il tipo «Applicazione web». Lascia «Esegui come: Me» e in «Utenti autorizzati ad accedere» scegli «Chiunque». Premi «Esegui il deployment», autorizza di nuovo se richiesto e copia l'URL dell'app web, quello che finisce con `/exec`.
+Still in the editor, click Deploy → New deployment. Use the gear icon to choose the type "Web app". Leave "Execute as: Me", and set "Who has access" to "Anyone". Click Deploy, authorise again if asked, and copy the web app URL, the one ending in `/exec`.
 
-«Chiunque» vuol dire che quell'indirizzo risponde senza un login Google, che sui telefoni di casa sarebbe un ostacolo. Senza la chiave segreta, però, lo script non legge e non modifica niente.
+"Anyone" means that the URL answers without a Google sign-in, which would get in the way on the household's phones. Without the secret key, though, the script reads and changes nothing.
 
-### 3. Il collegamento dei telefoni
+### 3. Connecting the phones
 
-Torna al foglio e ricaricalo: compare il menu Libreria. Scegli «Link per collegare l'app» e incolla l'URL copiato. Il link che compare va aperto su ogni telefono o computer di casa: l'app si collega da sola e lo ricorda. L'URL resta salvato nello script, quindi la volta dopo il link è già pronto.
+Go back to the sheet and reload it: a Libreria menu appears. Choose "Link per collegare l'app" and paste in the URL you copied. Open the link it shows on every phone or computer in the house. The app connects by itself and remembers the connection. The script keeps the URL, so next time the link is ready straight away.
 
-Per installarla, su iPhone apri il link in Safari, premi Condividi e poi «Aggiungi alla schermata Home». Su Android apri il link in Chrome e scegli «Installa app» dal menu. Al primo avvio l'app chiede chi sei. Le persone di casa e gli scaffali si aggiungono dall'app (scheda Persone e menu ⋯ → Scaffali) oppure nelle schede del foglio, un nome per riga.
+To install the app on an iPhone, open the link in Safari, tap Share, then "Add to Home Screen". On Android, open the link in Chrome and choose "Install app" from the menu. On first launch the app asks who you are. You can add the people at home and the shelves from the app (the Persone tab, and ⋯ → Scaffali), or in the sheet's tabs, one name per row.
 
-Il link contiene la chiave del foglio: mandalo solo a chi vive in casa. Da un dispositivo già collegato lo si ricopia con il menu ⋯ → Collegamento.
+The link contains the sheet's key, so only send it to the people you live with. On a device that is already connected, you can copy it again from ⋯ → Collegamento.
 
-## Il foglio a mano
+## Editing the sheet by hand
 
-Il foglio si può aprire e correggere liberamente. Le colonne si riconoscono dal nome dell'intestazione, quindi si possono riordinare o aggiungere colonne proprie. Una riga di Libri senza ID riceve un ID alla prima apertura dell'app. Nella colonna «Letto da» i nomi vanno separati da virgole. Un prestito è in corso finché la colonna «Restituito» è vuota.
+You can open and edit the sheet freely. Columns are recognised by their header, so you can reorder them or add your own. A row in Libri without an ID gets one the next time the app opens. In the "Letto da" (read by) column, separate names with commas. A loan is ongoing while its "Restituito" (returned) column is empty.
 
-Ogni copia che sta su uno scaffale diverso ha la sua riga, mentre più copie sullo stesso scaffale si contano nella colonna Copie. La colonna Copertina contiene l'indirizzo di un'immagine, e se ne può incollare uno a mano.
+Each copy on a different shelf has its own row, while copies on the same shelf are counted in the Copie column. The Copertina column holds the address of a cover image, and you can paste one in by hand.
 
-## Copertine
+## Covers
 
-Lo script usa le copertine che i cataloghi indicano già, come quelle di Open Library. Per i libri che ne restano senza, l'app prova direttamente dal browser le immagini di Open Library, di Amazon (con l'ISBN a 10 cifre) e di Google Libri. Scarta la gif vuota di Amazon e il segnaposto «immagine non disponibile» di Google, e salva nel foglio la prima copertina buona. La ricerca ha un tempo massimo, così un sito lento non blocca niente.
+The script uses the covers that the catalogues already point to, such as Open Library's. For books still without one, the app tries the Open Library, Amazon (via the 10-digit ISBN) and Google Books images directly from the browser. It skips Amazon's empty gif and Google's "image not available" placeholder, and saves the first good cover in the sheet. The search has a time limit, so a slow site never holds anything up.
 
-## Aggiornare
+## Updating
 
-L'app si aggiorna da sola: basta pubblicare i file in questa repo. Quando cambia `apps-script/Code.gs`, incolla la nuova versione nell'editor dello script e salva. Poi vai su «Esegui il deployment» → «Gestisci deployment», premi la matita, scegli «Nuova versione» e pubblica. L'indirizzo dell'app web non cambia, quindi i telefoni restano collegati.
+The app updates itself as soon as the files in this repository are published. When `apps-script/Code.gs` changes, paste the new version into the script editor and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and deploy. The web app URL stays the same, so the phones stay connected.
 
-Se un libro non è né in SBN né in Open Library, lo script prova Google Books, che però rifiuta spesso le richieste anonime. Per usarlo davvero crea una chiave per la Books API nella Google Cloud Console. Salvala poi nello script, in Impostazioni progetto → Proprietà script, con il nome `GOOGLE_BOOKS_API_KEY`.
+If a book is in neither SBN nor Open Library, the script tries Google Books, which often turns down anonymous requests. To make it work reliably, create a key for the Books API in the Google Cloud Console. Then save it in the script under Project Settings → Script Properties, with the name `GOOGLE_BOOKS_API_KEY`.
 
-## Sviluppo
+## Development
 
-Non c'è niente da compilare. Per provare in locale basta servire la cartella con un server qualsiasi, per esempio `python3 -m http.server`, e aprire `http://localhost:8000/?demo`. Il parametro `demo` carica una libreria d'esempio in memoria, con le stesse azioni dello script, e le modifiche non vengono salvate.
+There is nothing to build. To try it locally, serve the folder with any web server, for example `python3 -m http.server`, and open `http://localhost:8000/?demo`. The `demo` parameter loads a sample library in memory that supports the same actions as the script, and nothing is saved.
 
-La lettura dei codici a barre usa il `BarcodeDetector` del browser dove c'è, altrimenti [ZXing](https://github.com/zxing-js/library), caricato al momento da jsDelivr. La dettatura usa la Web Speech API, in italiano.
+Barcode reading uses the browser's `BarcodeDetector` where available, and [ZXing](https://github.com/zxing-js/library) otherwise, loaded on demand from jsDelivr. Dictation uses the Web Speech API, set to Italian.
 
-## Crediti
+## Credits
 
-L'idea e l'elenco delle funzioni vengono da esigenze personali e a delle chiacchierate con [Tommaso Peritore](https://github.com/tommasoperitoree/). I dati dei libri vengono dal [catalogo SBN](https://opac.sbn.it), da [Open Library](https://openlibrary.org) e da [Google Books](https://books.google.com).
+The idea and the feature list grew out of personal needs and conversations with [Tommaso Peritore](https://github.com/tommasoperitoree/). Book data comes from the [SBN catalogue](https://opac.sbn.it), [Open Library](https://openlibrary.org) and [Google Books](https://books.google.com).
