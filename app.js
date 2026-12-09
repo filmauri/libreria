@@ -98,7 +98,10 @@ const S = {cfg: LS.get('lib.cfg', null), demo: false, me: LS.get('lib.me', ''), 
   q: '', avail: 'all', shelfF: '', langF: '', sort: LS.get('lib.sort', 'author'), view: LS.get('lib.view', 'grid'),
   loanF: '', addShelf: LS.get('lib.addShelf', ''), loaded: false, offline: false, lastLoad: 0};
 
+// versione minima dello script del foglio (VERSION in apps-script/Code.gs) che questa app sa usare
+const SCRIPT_MIN = 4;
 function setData(d) {
+  S.scriptVersion = d.version || 0;
   S.books = (d.books || []).map(b => prep({...b, readBy: Array.isArray(b.readBy) ? b.readBy : String(b.readBy || '').split(/\s*,\s*/).filter(Boolean)}));
   S.loans = d.loans || []; S.members = d.members || []; S.shelves = d.shelves || [];
   derive();
@@ -109,7 +112,7 @@ function derive() {
 }
 function mergeBook(b) { if (!b) return; const nb = prep({...b, readBy: b.readBy || []}); const i = S.books.findIndex(x => x.id === b.id); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
 function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = l; else S.loans.push(l); derive(); }
-function saveCache() { if (!S.demo) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves}); }
+function saveCache() { if (!S.demo) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, version: S.scriptVersion}); }
 function statusOf(b) {
   const l = S.loanOf.get(b.id);
   if (l) { const late = daysLate(l); return {k: 'loan', text: `Prestato a ${l.borrowedBy}`, short: `Prestato a ${l.borrowedBy}`, late, l}; }
@@ -233,7 +236,8 @@ function renderAll() {
   if (v) { largeObs = new IntersectionObserver(([e]) => $('#bar').classList.toggle('scrolled', !e.isIntersecting), {rootMargin: `-${52 + (parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) || 0)}px 0px 0px 0px`}); largeObs.observe(v); }
   if (S.tab !== 'libreria') { $('#index').hidden = true; document.body.classList.remove('has-index'); }
 }
-const notice = () => S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>' : '';
+const notice = () => S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
+  : S.scriptVersion && S.scriptVersion < SCRIPT_MIN ? '<p class="warn">Lo script del foglio è di una versione vecchia e qualcosa potrebbe non funzionare. Aggiornalo con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>' : '';
 
 /* libreria */
 function libList() {

@@ -33,6 +33,14 @@ apps-script/Code.gs    the script to paste into the sheet
 docs/                  images for this README
 ```
 
+## Use it for your own library
+
+Anyone can use the app at https://filmauri.github.io/libreria/ for their own books, with nothing to install or host. The app itself holds no data: each library lives in its owner's Google Sheet, and each device remembers which sheet it is connected to. To start, follow [Setup](#setup) with your own Google account. The link your script generates already opens this app. Your books stay in your Google account, and requests go straight from your devices to your script, so neither the maintainer of this repository nor other users can see them.
+
+The hosted app changes for everyone when this repository changes. If a change ever needs a newer script, the app says so with a notice at the top of the page, and updating the script takes a minute (see [Updating](#updating)).
+
+If you would rather not depend on this copy, fork the repository and turn on GitHub Pages for your fork (Settings → Pages → Deploy from a branch, `main`, `/ (root)`). Before pasting the script into your sheet, change `APP_URL` at the top of `apps-script/Code.gs` to your fork's address, so that the link opens your copy.
+
 ## Setup
 
 You do this once, on a computer, and it takes about ten minutes. The labels below are those of Google's English interface. The script's own menu is in Italian.
@@ -69,7 +77,7 @@ The script uses the covers that the catalogues already point to, such as Open Li
 
 ## Updating
 
-The app updates itself as soon as the files in this repository are published. When `apps-script/Code.gs` changes, paste the new version into the script editor and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and deploy. The web app URL stays the same, so the phones stay connected.
+The app updates itself as soon as the files in this repository are published. When `apps-script/Code.gs` changes, paste the new version into the script editor and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and deploy. The web app URL stays the same, so the phones stay connected. When the script in a sheet is older than the app needs, the app shows a notice with a link to these steps.
 
 If a book is in neither SBN nor Open Library, the script tries Google Books, which often turns down anonymous requests. To make it work reliably, create a key for the Books API in the Google Cloud Console. Then save it in the script under Project Settings → Script Properties, with the name `GOOGLE_BOOKS_API_KEY`.
 
