@@ -90,3 +90,7 @@ Barcode reading uses the browser's `BarcodeDetector` where available, and [ZXing
 ## Credits
 
 The idea and the feature list grew out of personal needs and conversations with [Tommaso Peritore](https://github.com/tommasoperitoree/). Book data comes from the [SBN catalogue](https://opac.sbn.it), [Open Library](https://openlibrary.org) and [Google Books](https://books.google.com).
+
+## License
+
+[MIT](LICENSE).
