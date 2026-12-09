@@ -127,9 +127,18 @@ async function fetchJSON(url, opt, ms) {
   catch (e) { if (e.name === 'AbortError') throw new Error('Il foglio non risponde: riprova tra poco'); throw e; }
   finally { clearTimeout(t); }
 }
+// letture in POST, con la chiave nel corpo e non nell'indirizzo; con uno script vecchio (prima della versione 5) si torna al GET
+async function read(q, ms) {
+  if (!LS.get('lib.getReads', false)) {
+    try { return await fetchJSON(S.cfg.u, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({...q, token: S.cfg.t})}, ms); }
+    catch (e) { if (!/Azione sconosciuta/.test(e.message)) throw e; LS.set('lib.getReads', true); }
+  }
+  const qs = new URLSearchParams({...q, token: S.cfg.t});
+  return fetchJSON(`${S.cfg.u}?${qs}`, {cache: 'no-store'}, ms);
+}
 const api = {
-  load: () => S.demo ? demo.load() : fetchJSON(`${S.cfg.u}?action=data&token=${encodeURIComponent(S.cfg.t)}`, {cache: 'no-store'}, 45000),
-  lookup: isbn => S.demo ? demo.lookup(isbn) : fetchJSON(`${S.cfg.u}?action=lookup&isbn=${isbn}&token=${encodeURIComponent(S.cfg.t)}`, {cache: 'no-store'}, 30000).then(j => j.result),
+  load: () => S.demo ? demo.load() : read({action: 'data'}, 45000),
+  lookup: isbn => S.demo ? demo.lookup(isbn) : read({action: 'lookup', isbn}, 30000).then(j => j.result),
   call: (action, payload) => S.demo ? demo.call(action, payload) : fetchJSON(S.cfg.u, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action, token: S.cfg.t, ...payload})}, 60000),
 };
 
@@ -202,7 +211,7 @@ async function refresh(quiet) {
 
 /* ---------- copertine ---------- */
 function colorsOf(b) { const [c, t] = CLOTH[hash((b.id || '') + b.title) % CLOTH.length]; return {c, t}; }
-const coverInner = b => `<span class="gc"><b>${esc(b.title)}</b><i>${esc(b.author)}</i></span>${/^https:\/\//.test(b.cover || '') ? `<img src="${esc(b.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}`;
+const coverInner = b => `<span class="gc"><b>${esc(b.title)}</b><i>${esc(b.author)}</i></span>${/^https:\/\//.test(b.cover || '') ? `<img src="${esc(b.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}`;
 function cvHTML(b) { const k = colorsOf(b); return `<span class="cv" style="--c:${k.c};--t:${k.t}">${coverInner(b)}</span>`; }
 function cellHTML(b, cap) {
   const st = statusOf(b), caption = cap !== undefined ? cap : st.short;
@@ -713,6 +722,7 @@ function loadZX() {
   return zx ||= new Promise((res, rej) => {
     if (window.ZXing) return res(window.ZXing);
     const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+    s.integrity = 'sha384-BzBxP10ZE72aitqj5UMmUsbKFliP/DZqA8Wq+BNNhlIJDGoEd1tpkMYXOg9+n6sB'; s.crossOrigin = 'anonymous'; // il browser rifiuta il file se è stato alterato
     s.onload = () => window.ZXing ? res(window.ZXing) : rej(new Error('lettore')); s.onerror = () => { zx = null; rej(new Error('lettore')); };
     document.head.append(s);
   });
@@ -952,17 +962,19 @@ async function whoAfterLoad() {
 async function boot() {
   if (S.cfg && LS.get('lib.cache', null)) LS.set('lib.welcomed', true); // chi usa già l'app non rivede il benvenuto
   const fromHash = readHashConfig();
-  if (fromHash) { S.cfg = fromHash; LS.set('lib.cfg', fromHash); history.replaceState(null, '', location.pathname + location.search); S.justLinked = true; }
+  if (fromHash) { S.cfg = fromHash; LS.set('lib.cfg', fromHash); LS.del('lib.getReads'); history.replaceState(null, '', location.pathname + location.search); S.justLinked = true; }
   if (new URLSearchParams(location.search).has('demo')) S.demo = true;
   if (S.demo) return startApp();
   await showWelcome();
   if (S.cfg) return startApp();
   $('#onb').hidden = false;
-  $('#cfgForm').onsubmit = e => { e.preventDefault(); const c = parseCfgInput($('#cfgIn').value); if (!c) { const er = $('#cfgErr'); er.textContent = 'Non riconosco il link: copialo dal foglio, menu Libreria → Link per collegare l\'app.'; er.hidden = false; return; } S.cfg = c; LS.set('lib.cfg', c); startApp(); };
+  $('#cfgForm').onsubmit = e => { e.preventDefault(); const c = parseCfgInput($('#cfgIn').value); if (!c) { const er = $('#cfgErr'); er.textContent = 'Non riconosco il link: copialo dal foglio, menu Libreria → Link per collegare l\'app.'; er.hidden = false; return; } S.cfg = c; LS.set('lib.cfg', c); LS.del('lib.getReads'); startApp(); };
   $('#demoBtn').onclick = () => { S.demo = true; S.me = S.me || ''; startApp(); };
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (S.cfg || S.demo) && Date.now() - S.lastLoad > 60000 && !$('#app').hidden) refresh(true); });
 addEventListener('online', () => { if (S.cfg) refresh(true); });
+// copertine che non si caricano: resta quella disegnata (niente gestori inline, per la Content Security Policy)
+document.addEventListener('error', e => { const t = e.target; if (t.tagName === 'IMG' && t.closest('.cv, #fly')) t.remove(); }, true);
 addEventListener('hashchange', () => { if (/#config=/.test(location.hash)) location.reload(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();

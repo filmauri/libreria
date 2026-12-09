@@ -36,6 +36,12 @@ sw.js, manifest.webmanifest      offline use and installing
 apps-script/Code.gs              the sheet's script
 ```
 
+## Security
+
+Your sheet's secret key is in the connection link and on each connected device. If a link ends up with someone who shouldn't have it, choose **Libreria → Cambia chiave** in the sheet: every old link stops working at once, and you get a new one for your phones.
+
+The script can only open the sheet it lives in, not the rest of your Drive. The key travels in the body of each request, not in the address. Text that starts with `=` is always saved as text, never as a formula. The app runs under a strict Content Security Policy, and the barcode library is checked against a fixed hash before it runs.
+
 ## Good to know
 
 **Editing the sheet by hand.** You can edit the sheet freely: columns are matched by their header. Separate several names in "Letto da" with commas. A loan is open while "Restituito" is empty. Copies on different shelves get separate rows.
@@ -46,7 +52,7 @@ apps-script/Code.gs              the sheet's script
 
 ## Updating
 
-The app updates itself. If it shows a notice that your script is out of date, replace the script with the new [`Code.gs`](apps-script/Code.gs). Open Extensions → Apps Script, paste the new code and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and Deploy. The URL stays the same, so your phones stay connected.
+The app updates itself. If it shows a notice that your script is out of date, replace the script with the new [`Code.gs`](apps-script/Code.gs). Open Extensions → Apps Script, paste the new code and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and Deploy. If Google asks you to authorise the script again, accept as the first time. The URL stays the same, so your phones stay connected.
 
 ## Run your own copy
 

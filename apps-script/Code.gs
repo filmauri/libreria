@@ -1,4 +1,6 @@
 /**
+ * @OnlyCurrentDoc  lo script può aprire solo il foglio in cui vive, non gli altri file del tuo Drive
+ *
  * Libreria di casa — server su Google Apps Script.
  *
  * Questo script vive dentro il Google Sheet della libreria (Estensioni → Apps Script)
@@ -14,7 +16,7 @@
  */
 
 const APP_URL = 'https://filmauri.github.io/libreria/';
-const VERSION = 4; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
+const VERSION = 5; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
 
 const SPEC = {
   books: {name: 'Libri', cols: [
@@ -36,6 +38,8 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('Libreria')
     .addItem('Prepara il foglio', 'setup')
     .addItem("Link per collegare l'app", 'showAppLink')
+    .addSeparator()
+    .addItem('Cambia chiave (scollega tutti i dispositivi)', 'rotateKey')
     .addToUi();
 }
 
@@ -43,11 +47,24 @@ function setup() {
   const ss = SpreadsheetApp.getActive();
   Object.keys(SPEC).forEach(function (k) { ensureSheet_(ss, SPEC[k]); });
   const props = PropertiesService.getScriptProperties();
-  if (!props.getProperty('WRITE_TOKEN')) props.setProperty('WRITE_TOKEN', Utilities.getUuid().replace(/-/g, ''));
-  props.setProperty('SPREADSHEET_ID', ss.getId());
+  if (!props.getProperty('WRITE_TOKEN')) props.setProperty('WRITE_TOKEN', newKey_());
   const first = ss.getSheetByName('Foglio1') || ss.getSheetByName('Sheet1');
   if (first && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
   try { showAppLink(); } catch (e) { /* eseguito dall'editor: niente finestre */ }
+}
+
+function newKey_() {
+  // 2 UUID = 244 bit casuali
+  return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+}
+
+function rotateKey() {
+  const ui = SpreadsheetApp.getUi();
+  const ok = ui.alert('Cambiare la chiave?', 'Tutti i link e i dispositivi collegati smettono subito di funzionare. ' +
+    'Poi ti do il link nuovo, da riaprire sui telefoni di casa. Serve se un link è finito a qualcuno che non deve averlo.', ui.ButtonSet.OK_CANCEL);
+  if (ok !== ui.Button.OK) return;
+  PropertiesService.getScriptProperties().setProperty('WRITE_TOKEN', newKey_());
+  showAppLink();
 }
 
 function showAppLink() {
@@ -128,6 +145,9 @@ function doPost(e) {
   try { body = JSON.parse(e.postData.contents); } catch (x) { return json_({error: 'Richiesta non valida'}); }
   try {
     auth_(body.token);
+    // letture: la chiave viaggia nel corpo della richiesta, non nell'indirizzo
+    if (body.action === 'data') return json_(readAll_());
+    if (body.action === 'lookup') return json_({result: lookupIsbn_(isbn13_(body.isbn))});
     const lock = LockService.getScriptLock();
     lock.waitLock(25000);
     try { return json_(dispatch_(body)); } finally { lock.releaseLock(); }
@@ -138,7 +158,11 @@ function doPost(e) {
 
 function auth_(token) {
   const want = PropertiesService.getScriptProperties().getProperty('WRITE_TOKEN');
-  if (!want || String(token || '') !== want) throw new Error('Chiave non valida: ricollega l\'app con il link dal foglio.');
+  const got = String(token || '');
+  // confronto a tempo costante
+  let diff = want && got.length === want.length ? 0 : 1;
+  for (let i = 0; i < got.length && want; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i % want.length);
+  if (diff) throw new Error('Chiave non valida: ricollega l\'app con il link dal foglio.');
 }
 
 function json_(obj) {
@@ -167,8 +191,7 @@ function dispatch_(b) {
 /* ---------------- lettura ---------------- */
 
 function book_() {
-  const id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
-  if (id) return SpreadsheetApp.openById(id);
+  // lo script è legato al foglio: anche come app web getActive() restituisce proprio quello
   const ss = SpreadsheetApp.getActive();
   if (!ss) throw new Error('Foglio non trovato: usa Libreria → Prepara il foglio.');
   return ss;
@@ -236,9 +259,14 @@ function fromBook_(b) {
   return o;
 }
 
+// un testo che inizia con = + - @ verrebbe letto da Sheets come formula: l'apostrofo lo tiene testo (e non si vede)
+function safe_(v) {
+  return typeof v === 'string' && /^[=+\-@]/.test(v) ? "'" + v : v;
+}
+
 function append_(t, spec, obj) {
   const row = new Array(Math.max(t.width, 1)).fill('');
-  Object.keys(obj).forEach(function (k) { if (t.map[k] !== undefined) row[t.map[k]] = obj[k] === null ? '' : obj[k]; });
+  Object.keys(obj).forEach(function (k) { if (t.map[k] !== undefined) row[t.map[k]] = obj[k] === null ? '' : safe_(obj[k]); });
   t.sh.appendRow(row);
   const n = t.sh.getLastRow();
   if (t.map.isbn !== undefined && obj.isbn) t.sh.getRange(n, t.map.isbn + 1).setNumberFormat('@').setValue(obj.isbn);
@@ -250,7 +278,7 @@ function write_(t, rowNum, patch) {
     if (t.map[k] === undefined) return;
     const cell = t.sh.getRange(rowNum, t.map[k] + 1);
     if (k === 'isbn' || k === 'id') cell.setNumberFormat('@');
-    cell.setValue(patch[k] === null || patch[k] === undefined ? '' : patch[k]);
+    cell.setValue(patch[k] === null || patch[k] === undefined ? '' : safe_(patch[k]));
   });
 }
 
