@@ -47,10 +47,7 @@ function setup() {
   props.setProperty('SPREADSHEET_ID', ss.getId());
   const first = ss.getSheetByName('Foglio1') || ss.getSheetByName('Sheet1');
   if (first && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
-  try {
-    SpreadsheetApp.getUi().alert('Foglio pronto.\n\nOra pubblica lo script: Distribuisci → Nuova distribuzione → tipo "App web", ' +
-      'Esegui come "Me", Accesso "Chiunque", e copia l\'URL dell\'app web. Poi torna qui e usa Libreria → Link per collegare l\'app.');
-  } catch (e) { /* eseguito dall'editor */ }
+  try { showAppLink(); } catch (e) { /* eseguito dall'editor: niente finestre */ }
 }
 
 function showAppLink() {
@@ -63,7 +60,12 @@ function showAppLink() {
   const data = JSON.stringify({app: APP_URL, token: token, url: url}).replace(/</g, '\\u003c');
   const html = HtmlService.createHtmlOutput(
     '<div style="font:14px -apple-system,system-ui,sans-serif;line-height:1.45">' +
-    '<p style="margin-top:0">Incolla l\'<b>URL dell\'app web</b> che hai copiato quando hai distribuito lo script (Distribuisci → Gestisci distribuzioni). Finisce con <code>/exec</code>.</p>' +
+    (url ? '' : '<p style="margin-top:0"><b>Il foglio è pronto.</b> Manca un passo: pubblicare lo script come app web.</p>' +
+      '<ol style="padding-left:20px;margin:0 0 12px">' +
+      '<li><a href="https://script.google.com/d/' + ScriptApp.getScriptId() + '/edit" target="_blank">Apri lo script</a> e premi <b>Esegui il deployment → Nuovo deployment</b> <span style="color:#777">(Deploy → New deployment)</span>.</li>' +
+      '<li>Con l\'ingranaggio scegli <b>Applicazione web</b> <span style="color:#777">(Web app)</span>. Esegui come: <b>Me</b>. Utenti autorizzati ad accedere: <b>Chiunque</b> <span style="color:#777">(Anyone)</span>.</li>' +
+      '<li>Premi <b>Esegui il deployment</b>, autorizza se richiesto e copia l\'URL dell\'app web.</li></ol>') +
+    '<p style="margin-top:0">Incolla qui l\'<b>URL dell\'app web</b>: finisce con <code>/exec</code>' + (url ? '' : ' (lo ritrovi in Esegui il deployment → Gestisci deployment)') + '.</p>' +
     '<input id="u" style="width:100%;box-sizing:border-box;font:13px monospace;padding:6px" placeholder="https://script.google.com/macros/s/…/exec">' +
     '<p id="e" style="color:#c5221f;min-height:1.2em;margin:6px 0"></p>' +
     '<p style="margin:0 0 4px">Apri questo link su ogni telefono o computer di casa:</p>' +
@@ -77,7 +79,7 @@ function showAppLink() {
     'var link=ok?D.app+"#config="+b64(JSON.stringify({u:v,t:D.token})):"";l.value=link;a.href=link||"#";a.style.visibility=ok?"visible":"hidden";' +
     'if(ok&&v!==saved){saved=v;try{google.script.run.saveWebAppUrl(v);}catch(x){}}}' +
     'u.value=D.url;u.oninput=upd;upd();</script>')
-    .setWidth(480).setHeight(380);
+    .setWidth(500).setHeight(url ? 380 : 560);
   ui.showModalDialog(html, "Collega l'app");
 }
 
