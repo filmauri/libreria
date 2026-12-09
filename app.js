@@ -923,24 +923,47 @@ function parseCfgInput(v) {
   const p = v.split(/\s+/); if (p.length === 2 && /^https:\/\/script\.google\.com\//.test(p[0])) return {u: p[0], t: p[1]};
   return null;
 }
+/* benvenuto: compare una volta sola per dispositivo */
+function showWelcome() {
+  return new Promise(done => {
+    if (LS.get('lib.welcomed', false)) return done();
+    const w = $('#welcome'); w.hidden = false; w.classList.add('in'); lock();
+    $('#wGo').onclick = async () => {
+      LS.set('lib.welcomed', true);
+      if (!RM.matches) await w.animate([{opacity: 1, transform: 'none'}, {opacity: 0, transform: 'scale(1.03)'}], {duration: 280, easing: EXIT}).finished.catch(() => {});
+      w.hidden = true; unlock(); done();
+    };
+  });
+}
 function startApp() {
   $('#onb').hidden = true; $('#app').hidden = false;
   const cache = !S.demo && LS.get('lib.cache', null);
   if (cache) { setData(cache); S.loaded = true; }
   setTab(S.tab);
   refresh(!!cache);
+  if (S.justLinked) { S.justLinked = false; setTimeout(() => toast('Libreria collegata'), 300); }
+  if (!S.me && !S.demo) whoAfterLoad();
 }
-function boot() {
+// la prima volta su un dispositivo collegato: dopo il benvenuto chiedi chi sei, appena ci sono le persone
+async function whoAfterLoad() {
+  for (let i = 0; i < 60 && !S.loaded; i++) await sleep(250);
+  if (!S.me && !S.offline && $('#modal').hidden && !LS.get('lib.askedWho', false)) { LS.set('lib.askedWho', true); openChooser(); }
+}
+async function boot() {
+  if (S.cfg && LS.get('lib.cache', null)) LS.set('lib.welcomed', true); // chi usa già l'app non rivede il benvenuto
   const fromHash = readHashConfig();
-  if (fromHash) { S.cfg = fromHash; LS.set('lib.cfg', fromHash); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => toast('Libreria collegata'), 400); }
+  if (fromHash) { S.cfg = fromHash; LS.set('lib.cfg', fromHash); history.replaceState(null, '', location.pathname + location.search); S.justLinked = true; }
   if (new URLSearchParams(location.search).has('demo')) S.demo = true;
-  if (S.cfg || S.demo) return startApp();
+  if (S.demo) return startApp();
+  await showWelcome();
+  if (S.cfg) return startApp();
   $('#onb').hidden = false;
   $('#cfgForm').onsubmit = e => { e.preventDefault(); const c = parseCfgInput($('#cfgIn').value); if (!c) { const er = $('#cfgErr'); er.textContent = 'Non riconosco il link: copialo dal foglio, menu Libreria → Link per collegare l\'app.'; er.hidden = false; return; } S.cfg = c; LS.set('lib.cfg', c); startApp(); };
   $('#demoBtn').onclick = () => { S.demo = true; S.me = S.me || ''; startApp(); };
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (S.cfg || S.demo) && Date.now() - S.lastLoad > 60000 && !$('#app').hidden) refresh(true); });
 addEventListener('online', () => { if (S.cfg) refresh(true); });
+addEventListener('hashchange', () => { if (/#config=/.test(location.hash)) location.reload(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
 }
