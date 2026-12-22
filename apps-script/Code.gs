@@ -16,7 +16,7 @@
  */
 
 const APP_URL = 'https://filmauri.github.io/libreria/';
-const VERSION = 6; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
+const VERSION = 7; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
 
 const SPEC = {
   books: {name: 'Libri', cols: [
@@ -147,16 +147,58 @@ function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (x) { return json_({error: 'Richiesta non valida'}); }
   try {
+    // link di sola lettura: con la chiave di condivisione si legge solo il catalogo, senza persone né prestiti
+    if (body.action === 'publicData') { authRead_(body.token); return json_(readPublic_()); }
     auth_(body.token);
     // letture: la chiave viaggia nel corpo della richiesta, non nell'indirizzo
     if (body.action === 'data') return json_(readAll_());
     if (body.action === 'lookup') return json_({result: lookupIsbn_(isbn13_(body.isbn))});
+    if (body.action === 'shareInfo') return json_(shareInfo_(body));
     const lock = LockService.getScriptLock();
     lock.waitLock(25000);
     try { return json_(dispatch_(body)); } finally { lock.releaseLock(); }
   } catch (err) {
     return json_({error: String(err && err.message || err)});
   }
+}
+
+function authRead_(token) {
+  const want = PropertiesService.getScriptProperties().getProperty('READ_TOKEN');
+  if (!want) throw new Error('La condivisione non è attiva: chiedi un link nuovo.');
+  const got = String(token || '');
+  let diff = got.length === want.length ? 0 : 1;
+  for (let i = 0; i < got.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i % want.length);
+  if (diff) throw new Error('Link di condivisione non più valido: chiedine uno nuovo.');
+}
+
+// chiave di condivisione (sola lettura) e nome della libreria; rotate:true la cambia, off:true la spegne
+function shareInfo_(b) {
+  const props = PropertiesService.getScriptProperties();
+  if (b.name !== undefined) props.setProperty('LIBRARY_NAME', str_(b.name).slice(0, 80));
+  if (b.off) { props.deleteProperty('READ_TOKEN'); return {r: '', name: props.getProperty('LIBRARY_NAME') || ''}; }
+  if (b.rotate || !props.getProperty('READ_TOKEN')) props.setProperty('READ_TOKEN', newKey_());
+  return {r: props.getProperty('READ_TOKEN'), name: props.getProperty('LIBRARY_NAME') || ''};
+}
+
+function readPublic_() {
+  const ss = book_();
+  const props = PropertiesService.getScriptProperties();
+  return {
+    readOnly: true,
+    name: props.getProperty('LIBRARY_NAME') || '',
+    books: table_(ss, SPEC.books, true).rows.map(function (r) {
+      const b = toBook_(r.obj);
+      return {id: b.id, isbn: b.isbn, title: b.title, subtitle: b.subtitle, author: b.author, publisher: b.publisher, year: b.year, pages: b.pages,
+        lang: b.lang, subjects: b.subjects, series: b.series, seriesNo: b.seriesNo, shelf: b.shelf, copies: b.copies, cover: b.cover, added: b.added};
+    }),
+    wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) {
+      const w = toWish_(r.obj);
+      return {id: w.id, isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, wantedBy: w.wantedBy, added: w.added};
+    }),
+    loans: [], members: [],
+    shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
+    version: VERSION,
+  };
 }
 
 function auth_(token) {

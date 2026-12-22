@@ -1,6 +1,6 @@
 /* Service worker: tiene in cache l'app per aprirla anche senza rete. I dati restano nel Google Sheet. */
-const CACHE = 'libreria-v5';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'libreria-v6';
+const SHELL = ['./', 'index.html', 'guida.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

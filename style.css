@@ -288,3 +288,7 @@ button.row.red{color:var(--red)}button.row.strong{font-weight:600}
 .whead h2{margin:0;font-size:22px;line-height:1.2}
 .whead p{margin:0;color:var(--label2);font-size:15px}
 a.bt{text-decoration:none}
+
+/* sola lettura: solo libreria e desideri */
+body.ro .tab[data-tab=io], body.ro .tab[data-tab=persone], body.ro .tab[data-tab=prestiti], body.ro #addBtn, body.ro #meBtn{display:none}
+body.ro .tabbar-in{grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px}

@@ -106,6 +106,8 @@ function setData(d) {
   S.books = (d.books || []).map(b => prep({...b, readBy: Array.isArray(b.readBy) ? b.readBy : String(b.readBy || '').split(/\s*,\s*/).filter(Boolean)}));
   S.loans = d.loans || []; S.members = d.members || []; S.shelves = d.shelves || [];
   S.wishes = Array.isArray(d.wishes) ? d.wishes : null;
+  S.readOnly = !!d.readOnly; S.libName = d.name || '';
+  document.body.classList.toggle('ro', S.readOnly);
   derive();
 }
 function derive() {
@@ -114,7 +116,7 @@ function derive() {
 }
 function mergeBook(b) { if (!b) return; const nb = prep({...b, readBy: b.readBy || []}); const i = S.books.findIndex(x => x.id === b.id); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
 function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = l; else S.loans.push(l); derive(); }
-function saveCache() { if (!S.demo) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, wishes: S.wishes, version: S.scriptVersion}); }
+function saveCache() { if (!S.demo && !S.viewing) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, wishes: S.wishes, version: S.scriptVersion}); }
 function statusOf(b) {
   const l = S.loanOf.get(b.id);
   if (l) { const late = daysLate(l); return {k: 'loan', text: `Prestato a ${l.borrowedBy}`, short: `Prestato a ${l.borrowedBy}`, late, l}; }
@@ -139,7 +141,7 @@ async function read(q, ms) {
   return fetchJSON(`${S.cfg.u}?${qs}`, {cache: 'no-store'}, ms);
 }
 const api = {
-  load: () => S.demo ? demo.load() : read({action: 'data'}, 45000),
+  load: () => S.demo ? demo.load() : S.viewing ? fetchJSON(S.view.u, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action: 'publicData', token: S.view.r})}, 45000) : read({action: 'data'}, 45000),
   lookup: isbn => S.demo ? demo.lookup(isbn) : read({action: 'lookup', isbn}, 30000).then(j => j.result),
   call: (action, payload) => S.demo ? demo.call(action, payload) : fetchJSON(S.cfg.u, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'}, body: JSON.stringify({action, token: S.cfg.t, ...payload})}, 60000),
 };
@@ -173,13 +175,13 @@ function findCover(isbn) {
   coverMemo.set(isbn, p); return p;
 }
 async function fillCover(b) {
-  if (!b || b.cover || !b.isbn || S.demo || S.offline) return;
+  if (!b || b.cover || !b.isbn || S.demo || S.offline || S.readOnly) return;
   const url = await findCover(b.isbn); if (!url) return;
   try { const r = await api.call('updateBook', {id: b.id, patch: {cover: url}}); mergeBook(r.book); saveCache(); renderAll(); refreshDetail(); } catch {}
 }
 let filling = false;
 async function fillMissingCovers() {
-  if (filling || S.demo || S.offline) return; filling = true;
+  if (filling || S.demo || S.offline || S.readOnly) return; filling = true;
   const tried = new Set(LS.get('lib.coverTried', []));
   const todo = S.books.filter(b => b.isbn && !b.cover && !tried.has(b.isbn)).slice(0, 40);
   for (let i = 0; i < todo.length; i += 3) {
@@ -233,15 +235,16 @@ const avatar = (name, size) => { const [a1, a2] = AVC[hash(name || '?') % AVC.le
 const TABS = {io: 'Io', libreria: 'Libreria', persone: 'Persone', prestiti: 'Prestiti', desideri: 'Desideri'};
 let largeObs;
 function setTab(t) {
-  if (!TABS[t]) t = 'libreria';
-  S.tab = t; LS.set('lib.tab', t);
+  if (!TABS[t] || (S.readOnly && t !== 'libreria' && t !== 'desideri')) t = 'libreria';
+  S.tab = t; if (!S.viewing) LS.set('lib.tab', t);
   $$('.tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + t));
-  $('#barTitle').textContent = TABS[t];
+  $('#barTitle').textContent = S.readOnly && t === 'libreria' && S.libName ? S.libName : TABS[t];
   renderAll(); scrollTo(0, 0);
 }
 $$('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
 function renderAll() {
+  if (S.readOnly && S.tab !== 'libreria' && S.tab !== 'desideri') return setTab('libreria');
   $('#meBtn').innerHTML = avatar(S.me, 30); $('#meBtn').setAttribute('aria-label', S.me ? `Sei ${S.me}: cambia persona` : 'Chi sei?');
   ({io: renderIo, libreria: renderLib, persone: renderPersone, prestiti: renderPrestiti, desideri: renderDesideri})[S.tab]();
   const v = $('.view.on .large');
@@ -249,7 +252,7 @@ function renderAll() {
   if (v) { largeObs = new IntersectionObserver(([e]) => $('#bar').classList.toggle('scrolled', !e.isIntersecting), {rootMargin: `-${52 + (parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) || 0)}px 0px 0px 0px`}); largeObs.observe(v); }
   if (S.tab !== 'libreria') { $('#index').hidden = true; document.body.classList.remove('has-index'); }
 }
-const notice = () => S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
+const notice = () => S.readOnly ? `<p class="warn">Stai sfogliando ${S.libName ? `«${esc(S.libName)}»` : 'una libreria'} in sola lettura. <a href="guida.html" target="_blank" rel="noopener">Fanne una tua</a></p>` : S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
   : S.scriptVersion && S.scriptVersion < SCRIPT_MIN ? '<p class="warn">Lo script del foglio è di una versione vecchia e qualcosa potrebbe non funzionare. Aggiornalo con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>' : '';
 
 /* libreria */
@@ -394,8 +397,13 @@ function popMenu(anchor, items) {
   menu.onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; menu.hidden = true; items[+b.dataset.i].fn(); };
 }
 document.addEventListener('pointerdown', e => { if (!menu.hidden && !e.target.closest('#menu') && !e.target.closest('.pd,.ibs,.ib,.shelfpick')) menu.hidden = true; }, true);
-$('#moreBtn').onclick = e => popMenu(e.currentTarget, [
+$('#moreBtn').onclick = e => popMenu(e.currentTarget, S.viewing ? [
   {label: 'Aggiorna', fn: () => refresh().then(() => toast('Libreria aggiornata'))},
+  {label: 'Copia l\'elenco (CSV)', fn: copyCsv},
+  {label: S.cfg ? 'Torna alla mia libreria' : 'Chiudi questa libreria', fn: () => { LS.del('lib.viewCfg'); location.href = location.pathname; }},
+] : [
+  {label: 'Aggiorna', fn: () => refresh().then(() => toast('Libreria aggiornata'))},
+  {label: 'Condividi la libreria', fn: openShare},
   {label: 'Scaffali', fn: openShelves},
   {label: 'Copia l\'elenco (CSV)', fn: copyCsv},
   {label: 'Collegamento', fn: openConnection},
@@ -495,8 +503,14 @@ $('#dHead').addEventListener('pointerup', endDrag); $('#dHead').addEventListener
 
 const shelfOptions = (cur, none) => `${none ? `<option value="">${none}</option>` : ''}${shelvesAll().filter(Boolean).map(s => `<option${s === cur ? ' selected' : ''}>${esc(s)}</option>`).join('')}<option value="__new">Nuovo scaffale…</option>`;
 const inforow = (k, v) => v ? `<div class="row plain"><span>${k}</span><span class="rv">${esc(v)}</span></div>` : '';
+function infoReadOnly(b, st) {
+  const head = `<h2 id="dTitle">${esc(b.title)}</h2>${b.subtitle ? `<p class="dsub">${esc(b.subtitle)}</p>` : ''}<p class="dau">${esc(b.author || 'Autore non indicato')}</p>
+    <div class="dbadges">${b.series ? `<span class="badge series">${esc(b.series)}${b.seriesNo ? ' · ' + esc(b.seriesNo) : ''}</span>` : ''}${b.lang ? `<span class="badge">${esc(b.lang)}</span>` : ''}</div>`;
+  return head + `<div class="group">${inforow('Scaffale', b.shelf)}${b.copies > 1 ? inforow('Copie', String(b.copies)) : ''}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Argomenti', b.subjects)}</div>`;
+}
 function infoHTML(b) {
   const st = statusOf(b), l = st.l, mineRead = S.me && b.readBy.includes(S.me), ro = S.demo ? false : S.offline;
+  if (S.readOnly) return infoReadOnly(b, st);
   const head = `${b.stub ? '<span class="badge">Non è nel catalogo</span>' : ''}<h2 id="dTitle">${esc(b.title)}</h2>${b.subtitle ? `<p class="dsub">${esc(b.subtitle)}</p>` : ''}<p class="dau">${esc(b.author || 'Autore non indicato')}</p>
     <div class="dbadges">${b.series ? `<span class="badge series">${esc(b.series)}${b.seriesNo ? ' · ' + esc(b.seriesNo) : ''}</span>` : ''}${b.lang ? `<span class="badge">${esc(b.lang)}</span>` : ''}</div>`;
   const status = `<div class="status ${st.k}"><span class="dotc"></span><span><b>${esc(st.text)}</b>${l ? `<small>${esc(l.lentBy ? `da ${l.lentBy} · ` : '')}dal ${fmtDay(l.date, true)}${l.due ? ` · rientro ${fmtDay(l.due, true)}` : ''}${st.late > 0 ? ` · in ritardo di ${plural(st.late, 'giorno', 'giorni')}` : ''}${l.notes ? ` · ${esc(l.notes)}` : ''}</small>` : st.k === 'held' && b.shelf ? `<small>Il suo posto è ${esc(b.shelf)}</small>` : ''}</span></div>`;
@@ -875,10 +889,10 @@ function renderDesideri() {
   if (S.wishF && !who.includes(S.wishF)) S.wishF = '';
   const list = all.filter(w => !S.wishF || w.wantedBy === S.wishF);
   v.innerHTML = `<h1 class="large">Desideri</h1><p class="sub">${all.length ? plural(all.length, 'libro da comprare', 'libri da comprare') : 'I libri che vorreste, con il link per comprarli'}</p>${notice()}
-    <div class="btns" style="margin-bottom:16px"><button type="button" class="bt gray sm" id="newWish" style="flex:none">Aggiungi un desiderio</button></div>
+    ${S.readOnly ? '' : '<div class="btns" style="margin-bottom:16px"><button type="button" class="bt gray sm" id="newWish" style="flex:none">Aggiungi un desiderio</button></div>'}
     ${who.length > 1 ? `<div class="chips"><button type="button" class="pd${!S.wishF ? ' on' : ''}" data-f="">Tutti</button>${who.map(n => `<button type="button" class="pd${S.wishF === n ? ' on' : ''}" data-f="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
     ${list.length ? `<div class="grid">${list.map(wishCellHTML).join('')}</div>` : `<div class="empty"><b>Nessun desiderio</b>Aggiungi un libro che vorresti: scansiona il codice in libreria, scrivi l'ISBN o inserisci titolo e autore. Ogni desiderio ha il link per comprarlo su Amazon.</div>`}`;
-  $('#newWish').onclick = () => openWishAdd();
+  $('#newWish')?.addEventListener('click', () => openWishAdd());
   v.querySelectorAll('.chips .pd').forEach(b => b.onclick = () => { S.wishF = b.dataset.f; renderDesideri(); });
   v.querySelectorAll('[data-wish]').forEach(c => c.onclick = () => openWish(c.dataset.wish));
 }
@@ -886,6 +900,10 @@ const memberOptions = cur => `<option value="">Nessuno in particolare</option>${
 function openWish(id) {
   const w = (S.wishes || []).find(x => x.id === id); if (!w) return;
   const own = w.isbn ? S.books.filter(b => b.isbn === w.isbn) : [];
+  if (S.readOnly) return openModal({title: 'Desiderio', left: {label: 'Chiudi', fn: closeModal}, body: `
+    <div class="whead"><span class="cbox">${cvHTML(w)}</span><h2>${esc(w.title)}</h2><p>${esc(w.author || 'Autore non indicato')}</p>${w.wantedBy ? `<p>Lo vorrebbe ${esc(w.wantedBy)}</p>` : ''}</div>
+    <div class="btns"><a class="bt fill wide" href="${esc(amazonUrl(w))}" target="_blank" rel="noopener noreferrer">Compra su Amazon</a></div>
+    <p class="foot">Un'idea per un regalo: chi ha il link vede la lista ma non può modificarla.</p>`});
   openModal({title: 'Desiderio', left: {label: 'Chiudi', fn: closeModal}, body: `
     <div class="whead"><span class="cbox">${cvHTML(w)}</span><h2>${esc(w.title)}</h2><p>${esc(w.author || 'Autore non indicato')}</p>${w.publisher || w.year ? `<p>${esc([w.publisher, w.year].filter(Boolean).join(' · '))}</p>` : ''}</div>
     ${own.length ? '<p class="warn">Questo libro c\'è già in libreria.</p>' : ''}
@@ -975,6 +993,32 @@ async function onWishScan(isbn) {
   } catch (e) { row.replaceWith(logScan({k: 'nf', title: `Errore con ${isbn}`, sub: e.message || 'Riprova', btn: 'Riprova', fn: () => { SC.last = ''; onScan(isbn); }})); }
 }
 
+/* ---------- condividere la libreria in sola lettura ---------- */
+async function openShare() {
+  if (S.demo) return toast('Nella prova con i libri d\'esempio non si può condividere');
+  if (S.scriptVersion < 7) return toast('Per condividere va aggiornato lo script del foglio', 3600);
+  openModal({title: 'Condividi la libreria', left: {label: 'Fine', fn: closeModal, strong: true}, body: `<div class="work">${ICON.spin}<p>Preparo il link…</p></div>`});
+  let info;
+  try { info = await api.call('shareInfo', {}); } catch (e) { return setModal({body: `<p class="warn">${esc(e.message || 'Non riesco a preparare il link')}</p>`}); }
+  const draw = () => {
+    const link = info.r ? location.origin + location.pathname + '#view=' + btoa(JSON.stringify({u: S.cfg.u, r: info.r})).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '';
+    setModal({body: `<p class="sub" style="margin:0 4px 14px">Chi ha questo link vede i tuoi libri, gli scaffali e i desideri. Non vede le persone di casa né i prestiti, e non può cambiare niente.</p>
+      <div class="group form"><label class="row"><span>Nome</span><input id="shName" value="${esc(info.name)}" placeholder="La libreria di ${esc(S.me || '…')}" autocomplete="off"></label></div>
+      ${link ? `<div class="group"><div class="row plain" style="word-break:break-all;font-size:13px;color:var(--label2);padding:10px 16px">${esc(link)}</div></div>
+      <div class="btns"><button type="button" class="bt fill" id="shCopy">Copia il link</button>${navigator.share ? '<button type="button" class="bt gray" id="shSend">Invia…</button>' : ''}</div>
+      <div class="group"><button type="button" class="row" id="shRotate">Cambia link (quello vecchio smette di funzionare)</button><button type="button" class="row red" id="shOff">Smetti di condividere</button></div>`
+      : `<div class="btns"><button type="button" class="bt fill wide" id="shOn">Crea il link</button></div>`}`});
+    const name = () => $('#shName').value.trim();
+    $('#shName').onchange = async () => { try { info = await api.call('shareInfo', {name: name()}); S.libName = info.name; } catch {} };
+    $('#shCopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(link); toast('Link copiato'); } catch { toast('Copia non riuscita'); } });
+    $('#shSend')?.addEventListener('click', () => navigator.share({title: name() || 'La mia libreria', text: 'Ecco la mia libreria', url: link}).catch(() => {}));
+    $('#shRotate')?.addEventListener('click', async () => { try { info = await api.call('shareInfo', {rotate: true, name: name()}); draw(); toast('Link nuovo pronto'); } catch {} });
+    $('#shOff')?.addEventListener('click', async () => { try { info = await api.call('shareInfo', {off: true}); draw(); toast('Condivisione spenta'); } catch {} });
+    $('#shOn')?.addEventListener('click', async () => { try { info = await api.call('shareInfo', {rotate: true, name: name()}); draw(); } catch {} });
+  };
+  draw();
+}
+
 /* ---------- scaffali, collegamento, CSV ---------- */
 function openShelves() {
   const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Gli scaffali di casa: ogni libro ne ha uno.</p><div class="group">${shelvesAll().filter(Boolean).map(s => { const n = S.books.filter(b => b.shelf === s).length; return `<div class="row plain"><span>${esc(s)}</span><span class="rv">${plural(n, 'libro', 'libri')}</span>${!n && S.shelves.includes(s) ? `<button type="button" class="tb red" data-rm="${esc(s)}">Rimuovi</button>` : ''}</div>`; }).join('')}
@@ -1057,6 +1101,11 @@ const demo = (() => {
 })();
 
 /* ---------- avvio ---------- */
+function readHashView() {
+  const m = location.hash.match(/#view=([\w-]+)/); if (!m) return null;
+  try { const j = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (/^https:\/\/script\.google\.com\//.test(j.u) && j.r) return {u: j.u, r: j.r}; } catch {}
+  return null;
+}
 function readHashConfig() {
   const m = location.hash.match(/#config=([\w-]+)/); if (!m) return null;
   try { const j = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (/^https:\/\/script\.google(usercontent)?\.com\//.test(j.u) && j.t) return {u: j.u, t: j.t}; } catch {}
@@ -1082,12 +1131,12 @@ function showWelcome() {
 }
 function startApp() {
   $('#onb').hidden = true; $('#app').hidden = false;
-  const cache = !S.demo && LS.get('lib.cache', null);
+  const cache = !S.demo && !S.viewing && LS.get('lib.cache', null);
   if (cache) { setData(cache); S.loaded = true; }
   setTab(S.tab);
   refresh(!!cache);
   if (S.justLinked) { S.justLinked = false; setTimeout(() => toast('Libreria collegata'), 300); }
-  if (!S.me && !S.demo) whoAfterLoad();
+  if (!S.me && !S.demo && !S.viewing) whoAfterLoad();
 }
 // la prima volta su un dispositivo collegato: dopo il benvenuto chiedi chi sei, appena ci sono le persone
 async function whoAfterLoad() {
@@ -1100,17 +1149,22 @@ async function boot() {
   if (fromHash) { S.cfg = fromHash; LS.set('lib.cfg', fromHash); LS.del('lib.getReads'); history.replaceState(null, '', location.pathname + location.search); S.justLinked = true; }
   if (new URLSearchParams(location.search).has('demo')) S.demo = true;
   if (S.demo) return startApp();
+  // link di sola lettura: si apre subito, senza benvenuto né collegamento
+  const view = readHashView();
+  if (view) { LS.set('lib.viewCfg', view); history.replaceState(null, '', location.pathname + location.search); }
+  const savedView = view || (!S.cfg && LS.get('lib.viewCfg', null));
+  if (savedView) { S.view = savedView; S.viewing = true; S.tab = 'libreria'; S.me = ''; return startApp(); }
   await showWelcome();
   if (S.cfg) return startApp();
   $('#onb').hidden = false;
   $('#cfgForm').onsubmit = e => { e.preventDefault(); const c = parseCfgInput($('#cfgIn').value); if (!c) { const er = $('#cfgErr'); er.textContent = 'Non riconosco il link: copialo dal foglio, menu Libreria → Link per collegare l\'app.'; er.hidden = false; return; } S.cfg = c; LS.set('lib.cfg', c); LS.del('lib.getReads'); startApp(); };
   $('#demoBtn').onclick = () => { S.demo = true; S.me = S.me || ''; startApp(); };
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (S.cfg || S.demo) && Date.now() - S.lastLoad > 60000 && !$('#app').hidden) refresh(true); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (S.cfg || S.demo || S.viewing) && Date.now() - S.lastLoad > 60000 && !$('#app').hidden) refresh(true); });
 addEventListener('online', () => { if (S.cfg) refresh(true); });
 // copertine che non si caricano: resta quella disegnata (niente gestori inline, per la Content Security Policy)
 document.addEventListener('error', e => { const t = e.target; if (t.tagName === 'IMG' && t.closest('.cv, #fly')) t.remove(); }, true);
-addEventListener('hashchange', () => { if (/#config=/.test(location.hash)) location.reload(); });
+addEventListener('hashchange', () => { if (/#(config|view)=/.test(location.hash)) location.reload(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
 }

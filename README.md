@@ -2,7 +2,7 @@
 
 A catalogue of the books at home, used on the phone like an app. Your data stays in your own Google Sheet. The interface is in Italian.
 
-**[Open the app](https://filmauri.github.io/libreria/)** · **[Try it with sample books](https://filmauri.github.io/libreria/?demo)** · **[Set up your own](#get-started)**
+**[Open the app](https://filmauri.github.io/libreria/)** · **[Try it with sample books](https://filmauri.github.io/libreria/?demo)** · **[Set up your own](#get-started)** · **[Guida in italiano](https://filmauri.github.io/libreria/guida.html)**
 
 ![The library, a book's page and the loans on a phone](docs/telefono.png)
 
@@ -10,7 +10,7 @@ A catalogue of the books at home, used on the phone like an app. Your data stays
 
 You add a book by scanning its barcode, photographing the back cover, or typing or dictating the ISBN. Title, author, publisher, year and cover are filled in from the Italian library catalogue (SBN), Open Library and Google Books.
 
-Then you can browse by cover or as a list, search, and filter by shelf. For each book you can see who has it, lend it with a return date, and mark it as read. A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. A Wishes tab keeps the books you'd like to buy, each with a link to Amazon; when one comes home, it moves to the library with one tap. The app works offline and installs on the home screen.
+Then you can browse by cover or as a list, search, and filter by shelf. For each book you can see who has it, lend it with a return date, and mark it as read. A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. A Wishes tab keeps the books you'd like to buy, each with a link to Amazon; when one comes home, it moves to the library with one tap. You can also share a read-only link: whoever opens it sees your books and your wishes, but not the people at home, who has what, or your loans. The app works offline and installs on the home screen.
 
 ## Get started
 
@@ -41,6 +41,8 @@ apps-script/Code.gs              the sheet's script
 Your sheet's secret key is in the connection link and on each connected device. If a link ends up with someone who shouldn't have it, choose **Libreria → Cambia chiave** in the sheet: every old link stops working at once, and you get a new one for your phones.
 
 The script can only open the sheet it lives in, not the rest of your Drive. The key travels in the body of each request, not in the address. Text that starts with `=` is always saved as text, never as a formula. The app runs under a strict Content Security Policy, and the barcode library is checked against a fixed hash before it runs.
+
+**Sharing.** In the app, ⋯ → **Condividi la libreria** creates a second, read-only key with its own link. It can only read titles, authors, shelves, covers and wishes; it cannot read who holds or has read a book, notes, loans or people, and it cannot write. **Cambia link** replaces it and **Smetti di condividere** turns it off.
 
 ## Good to know
 
