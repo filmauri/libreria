@@ -100,10 +100,12 @@ const S = {cfg: LS.get('lib.cfg', null), demo: false, me: LS.get('lib.me', ''), 
 
 // versione minima dello script del foglio (VERSION in apps-script/Code.gs) che questa app sa usare
 const SCRIPT_MIN = 4;
+const WISH_MIN = 6; // la lista dei desideri arriva con la versione 6 dello script
 function setData(d) {
   S.scriptVersion = d.version || 0;
   S.books = (d.books || []).map(b => prep({...b, readBy: Array.isArray(b.readBy) ? b.readBy : String(b.readBy || '').split(/\s*,\s*/).filter(Boolean)}));
   S.loans = d.loans || []; S.members = d.members || []; S.shelves = d.shelves || [];
+  S.wishes = Array.isArray(d.wishes) ? d.wishes : null;
   derive();
 }
 function derive() {
@@ -112,7 +114,7 @@ function derive() {
 }
 function mergeBook(b) { if (!b) return; const nb = prep({...b, readBy: b.readBy || []}); const i = S.books.findIndex(x => x.id === b.id); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
 function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = l; else S.loans.push(l); derive(); }
-function saveCache() { if (!S.demo) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, version: S.scriptVersion}); }
+function saveCache() { if (!S.demo) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, wishes: S.wishes, version: S.scriptVersion}); }
 function statusOf(b) {
   const l = S.loanOf.get(b.id);
   if (l) { const late = daysLate(l); return {k: 'loan', text: `Prestato a ${l.borrowedBy}`, short: `Prestato a ${l.borrowedBy}`, late, l}; }
@@ -194,6 +196,8 @@ async function act(action, payload, okMsg) {
     if (r.members) S.members = r.members;
     if (r.shelves) S.shelves = r.shelves;
     if (action === 'deleteBook') { S.books = S.books.filter(b => b.id !== payload.id); derive(); }
+    if (r.wish && S.wishes) { const i = S.wishes.findIndex(w => w.id === r.wish.id); if (i >= 0) S.wishes[i] = r.wish; else S.wishes.push(r.wish); }
+    if (r.removedWishes?.length && S.wishes) S.wishes = S.wishes.filter(w => !r.removedWishes.includes(w.id));
     saveCache(); renderAll(); refreshDetail();
     if (okMsg) toast(okMsg);
     return r;
@@ -226,7 +230,7 @@ function rowHTML(b, extra) {
 const avatar = (name, size) => { const [a1, a2] = AVC[hash(name || '?') % AVC.length]; const ini = String(name || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase(); return `<span class="av${name ? '' : ' none'}" style="--a1:${a1};--a2:${a2};--s:${size || 32}px" aria-hidden="true">${esc(name ? ini : '?')}</span>`; };
 
 /* ---------- viste ---------- */
-const TABS = {io: 'Io', libreria: 'Libreria', persone: 'Persone', prestiti: 'Prestiti'};
+const TABS = {io: 'Io', libreria: 'Libreria', persone: 'Persone', prestiti: 'Prestiti', desideri: 'Desideri'};
 let largeObs;
 function setTab(t) {
   if (!TABS[t]) t = 'libreria';
@@ -239,7 +243,7 @@ function setTab(t) {
 $$('.tab').forEach(b => b.onclick = () => setTab(b.dataset.tab));
 function renderAll() {
   $('#meBtn').innerHTML = avatar(S.me, 30); $('#meBtn').setAttribute('aria-label', S.me ? `Sei ${S.me}: cambia persona` : 'Chi sei?');
-  ({io: renderIo, libreria: renderLib, persone: renderPersone, prestiti: renderPrestiti})[S.tab]();
+  ({io: renderIo, libreria: renderLib, persone: renderPersone, prestiti: renderPrestiti, desideri: renderDesideri})[S.tab]();
   const v = $('.view.on .large');
   largeObs?.disconnect();
   if (v) { largeObs = new IntersectionObserver(([e]) => $('#bar').classList.toggle('scrolled', !e.isIntersecting), {rootMargin: `-${52 + (parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) || 0)}px 0px 0px 0px`}); largeObs.observe(v); }
@@ -397,7 +401,7 @@ $('#moreBtn').onclick = e => popMenu(e.currentTarget, [
   {label: 'Collegamento', fn: openConnection},
 ]);
 $('#meBtn').onclick = () => openChooser(() => {});
-$('#addBtn').onclick = () => openAdd();
+$('#addBtn').onclick = () => S.tab === 'desideri' ? openWishAdd() : openAdd();
 
 /* ---------- chi sei? ---------- */
 const chooserHTML = () => `<div class="group">${S.members.map(m => `<button type="button" class="row brow" data-pick="${esc(m)}">${avatar(m, 40)}<span class="rt"><b>${esc(m)}</b></span>${m === S.me ? ICON.check : ''}</button>`).join('')}<form class="row" data-newm><input name="n" placeholder="${S.members.length ? 'Non ci sei? Scrivi il tuo nome' : 'Scrivi il tuo nome'}" autocomplete="off" style="flex:1;border:0;background:none;outline:none;min-height:46px;font-size:17px" aria-label="Il tuo nome"><button class="tb strong">Sono io</button></form></div>`;
@@ -624,6 +628,7 @@ function liveCover(root, base) {
 }
 
 function openAdd(prefill) {
+  S.addMode = 'book';
   const shelfOk = S.addShelf && shelvesAll().includes(S.addShelf);
   openModal({title: 'Aggiungi libri', left: {label: 'Chiudi', fn: closeModal}, body: `
     <div class="group form"><label class="row"><span>Scaffale</span><select name="shelf" id="addShelfSel">${shelfOptions(shelfOk ? S.addShelf : '', 'Nessuno')}</select></label></div>
@@ -655,10 +660,11 @@ async function photoToIsbn(file) {
   setModal({body: `<div class="work">${ICON.spin}<p>Leggo il codice a barre…</p></div>`});
   let n = null;
   try { const im = await blobImg(file); n = await decodeImage(im); URL.revokeObjectURL(im.src); } catch (e) { console.warn(e); }
-  if (!n) { openAdd(); return isbnErr('In questa foto non trovo un codice ISBN leggibile: prova più da vicino o scrivilo.'); }
+  if (!n) { S.addMode === 'wish' ? openWishAdd() : openAdd(); return isbnErr('In questa foto non trovo un codice ISBN leggibile: prova più da vicino o scrivilo.'); }
   findIsbn(n);
 }
 async function findIsbn(isbn) {
+  if (S.addMode === 'wish') return findWishIsbn(isbn);
   const shelf = $('#addShelfSel')?.value ?? S.addShelf; S.addShelf = shelf; LS.set('lib.addShelf', shelf); stopDictation();
   const dup = S.books.filter(b => b.isbn === isbn);
   setModal({title: 'Aggiungi libri', right: null, body: `<div class="work">${ICON.spin}<p>Cerco ${isbn} nei cataloghi…</p></div>`});
@@ -762,8 +768,9 @@ function beep(ok) {
   } catch {}
   try { navigator.vibrate?.(ok ? 40 : [30, 60, 30]); } catch {}
 }
-function scanShelfLabel() { $('#scanShelfName').textContent = S.addShelf || 'Nessuno scaffale'; }
-async function openScanner() {
+function scanShelfLabel() { $('#scanShelfName').textContent = SC.wish ? 'Desideri' : S.addShelf || 'Nessuno scaffale'; }
+async function openScanner(wish) {
+  SC.wish = !!wish; $('#scanShelf').disabled = SC.wish;
   try { SC.audio ||= new (window.AudioContext || window.webkitAudioContext)(); SC.audio.resume?.(); } catch {}
   scanEl.hidden = false; lock(); scanShelfLabel(); $('#scanLog').innerHTML = ''; $('#scanErr').hidden = true; $('#dupCard').hidden = true; SC.paused = false; SC.on = true;
   if (!navigator.mediaDevices?.getUserMedia) return scanError('Questo browser non può usare la fotocamera: usa «Foto» o scrivi l\'ISBN.');
@@ -818,13 +825,14 @@ async function onScan(isbn) {
   if (isbn === SC.last && Date.now() - SC.lastAt < 5000) return;
   SC.last = isbn; SC.lastAt = Date.now();
   $('#frame').classList.add('hit'); setTimeout(() => $('#frame').classList.remove('hit'), 350);
+  if (SC.wish) return onWishScan(isbn);
   const local = S.books.filter(b => b.isbn === isbn);
   if (local.length) { beep(true); return showDup(isbn, local); }
   beep(true);
   const row = logScan({k: '', title: `Cerco ${isbn}…`, sub: S.addShelf ? `in ${S.addShelf}` : ''});
   try {
     const r = await api.call('scanIsbn', {isbn, shelf: S.addShelf});
-    if (r.status === 'added') { mergeBook(r.book); saveCache(); row.replaceWith(logScan({k: 'ok', b: S.byId.get(r.book.id), title: r.book.title, sub: `Aggiunto${S.addShelf ? ' in ' + S.addShelf : ''}`})); fillCover(S.byId.get(r.book.id)); }
+    if (r.status === 'added') { mergeBook(r.book); if (r.removedWishes?.length && S.wishes) S.wishes = S.wishes.filter(w => !r.removedWishes.includes(w.id)); saveCache(); row.replaceWith(logScan({k: 'ok', b: S.byId.get(r.book.id), title: r.book.title, sub: `Aggiunto${S.addShelf ? ' in ' + S.addShelf : ''}`})); fillCover(S.byId.get(r.book.id)); }
     else if (r.status === 'duplicate') { row.remove(); r.books.forEach(mergeBook); showDup(isbn, S.books.filter(b => b.isbn === isbn)); }
     else { row.replaceWith(logScan({k: 'nf', title: `ISBN ${isbn} non trovato`, sub: 'Non è nei cataloghi', btn: 'Completa', fn: () => { closeScanner(); openAdd(); openReview({isbn, shelf: S.addShelf}, 'notfound'); }})); beep(false); }
   } catch (e) { row.replaceWith(logScan({k: 'nf', title: `Errore con ${isbn}`, sub: e.message || 'Riprova', btn: 'Riprova', fn: () => { SC.last = ''; onScan(isbn); }})); }
@@ -844,6 +852,127 @@ function showDup(isbn, books) {
   const close = () => { c.hidden = true; SC.paused = false; SC.lastAt = Date.now(); };
   draw(); c.hidden = false;
   logScan({k: 'dup', b: b0, title: b0.title, sub: 'Già in libreria'});
+}
+
+/* ---------- desideri ---------- */
+// Amazon: per i libri con ISBN che inizia con 978 la pagina del prodotto è l'ISBN a 10 cifre; altrimenti una ricerca nei libri
+function amazonUrl(w) {
+  const ten = isbn10(w.isbn);
+  return ten ? `https://www.amazon.it/dp/${ten}` : `https://www.amazon.it/s?k=${encodeURIComponent(w.isbn || [w.title, w.author].filter(Boolean).join(' '))}&i=stripbooks`;
+}
+const wishesOn = () => S.demo || (Array.isArray(S.wishes) && S.scriptVersion >= WISH_MIN);
+function wishCellHTML(w) {
+  return `<button type="button" class="cell wcell" data-wish="${esc(w.id)}" aria-label="${esc(w.title + (w.author ? ', di ' + w.author : ''))}"><span class="cbox">${cvHTML(w)}</span><span class="ct">${esc(w.title)}</span><span class="ca">${esc(w.author || ' ')}</span>${w.wantedBy ? `<span class="cs">per ${esc(w.wantedBy)}</span>` : ''}</button>`;
+}
+function renderDesideri() {
+  const v = $('#v-desideri');
+  if (!wishesOn()) {
+    v.innerHTML = `<h1 class="large">Desideri</h1>${notice()}<div class="empty"><b>Manca un aggiornamento del foglio</b>Per la lista dei desideri lo script del foglio va aggiornato. <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">Istruzioni</a></div>`;
+    return;
+  }
+  const all = (S.wishes || []).slice().sort((a, b) => (b.added || '').localeCompare(a.added || '') || titleKey(a.title).localeCompare(titleKey(b.title)));
+  const who = [...new Set(all.map(w => w.wantedBy).filter(Boolean))];
+  if (S.wishF && !who.includes(S.wishF)) S.wishF = '';
+  const list = all.filter(w => !S.wishF || w.wantedBy === S.wishF);
+  v.innerHTML = `<h1 class="large">Desideri</h1><p class="sub">${all.length ? plural(all.length, 'libro da comprare', 'libri da comprare') : 'I libri che vorreste, con il link per comprarli'}</p>${notice()}
+    <div class="btns" style="margin-bottom:16px"><button type="button" class="bt gray sm" id="newWish" style="flex:none">Aggiungi un desiderio</button></div>
+    ${who.length > 1 ? `<div class="chips"><button type="button" class="pd${!S.wishF ? ' on' : ''}" data-f="">Tutti</button>${who.map(n => `<button type="button" class="pd${S.wishF === n ? ' on' : ''}" data-f="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
+    ${list.length ? `<div class="grid">${list.map(wishCellHTML).join('')}</div>` : `<div class="empty"><b>Nessun desiderio</b>Aggiungi un libro che vorresti: scansiona il codice in libreria, scrivi l'ISBN o inserisci titolo e autore. Ogni desiderio ha il link per comprarlo su Amazon.</div>`}`;
+  $('#newWish').onclick = () => openWishAdd();
+  v.querySelectorAll('.chips .pd').forEach(b => b.onclick = () => { S.wishF = b.dataset.f; renderDesideri(); });
+  v.querySelectorAll('[data-wish]').forEach(c => c.onclick = () => openWish(c.dataset.wish));
+}
+const memberOptions = cur => `<option value="">Nessuno in particolare</option>${S.members.map(m => `<option${m === cur ? ' selected' : ''}>${esc(m)}</option>`).join('')}`;
+function openWish(id) {
+  const w = (S.wishes || []).find(x => x.id === id); if (!w) return;
+  const own = w.isbn ? S.books.filter(b => b.isbn === w.isbn) : [];
+  openModal({title: 'Desiderio', left: {label: 'Chiudi', fn: closeModal}, body: `
+    <div class="whead"><span class="cbox">${cvHTML(w)}</span><h2>${esc(w.title)}</h2><p>${esc(w.author || 'Autore non indicato')}</p>${w.publisher || w.year ? `<p>${esc([w.publisher, w.year].filter(Boolean).join(' · '))}</p>` : ''}</div>
+    ${own.length ? '<p class="warn">Questo libro c\'è già in libreria.</p>' : ''}
+    <div class="btns"><a class="bt fill wide" href="${esc(amazonUrl(w))}" target="_blank" rel="noopener noreferrer">Compra su Amazon</a></div>
+    <div class="group form"><label class="row"><span>Lo vuole</span><select id="wWho">${memberOptions(w.wantedBy)}</select></label>
+      <label class="row"><span>Note</span><input id="wNotes" value="${esc(w.notes)}" placeholder="Facoltative" autocomplete="off"></label></div>
+    <div class="group">${w.isbn ? `<div class="row plain"><span>ISBN</span><span class="rv">${esc(w.isbn)}</span></div>` : ''}<div class="row plain"><span>Aggiunto</span><span class="rv">${esc(fmtDay(w.added, true))}</span></div></div>
+    <p class="gh">L'hai comprato o te l'hanno regalato?</p>
+    <div class="group form"><label class="row"><span>Scaffale</span><select id="wShelf">${shelfOptions(S.addShelf && shelvesAll().includes(S.addShelf) ? S.addShelf : '', 'Nessuno')}</select></label></div>
+    <div class="btns"><button type="button" class="bt gray wide" id="wGot">Mettilo in libreria</button></div>
+    <div class="group"><button type="button" class="row red" id="wDel">Togli dai desideri</button></div>`});
+  bindShelfSelect($('#mBody'));
+  const save = async patch => { try { await act('updateWish', {id: w.id, patch}, 'Salvato'); } catch {} };
+  $('#wWho').onchange = e => save({wantedBy: e.target.value});
+  $('#wNotes').onchange = e => save({notes: e.target.value.trim()});
+  $('#wGot').onclick = async e => {
+    const shelf = $('#wShelf').value === '__new' ? '' : $('#wShelf').value; e.currentTarget.disabled = true;
+    try { const r = await act('wishToBook', {id: w.id, shelf}, `«${w.title}» è in libreria${shelf ? ' · ' + shelf : ''}`); closeModal(); fillCover(S.byId.get(r.book?.id)); } catch { e.currentTarget.disabled = false; }
+  };
+  $('#wDel').onclick = async e => { const t = e.currentTarget; if (!t.dataset.armed) { t.dataset.armed = 1; t.textContent = 'Tocca di nuovo per togliere'; t.classList.add('strong'); return; } try { await act('deleteWish', {id: w.id}, 'Tolto dai desideri'); closeModal(); } catch {} };
+}
+function openWishAdd() {
+  S.addMode = 'wish';
+  if (!wishesOn()) return toast('Per i desideri va aggiornato lo script del foglio', 3600);
+  openModal({title: 'Aggiungi ai desideri', left: {label: 'Chiudi', fn: closeModal}, body: `
+    <div class="hero drop" id="addDrop">${ICON.barcode}<b>Scansiona il codice a barre</b><span>In libreria o da un amico: ogni libro inquadrato finisce nei desideri, con il link per comprarlo.</span></div>
+    <div class="btns"><button type="button" class="bt fill" id="goScan">${ICON.cam}Scansiona</button><button type="button" class="bt gray" id="goPhoto">${ICON.photo}Da una foto</button></div>
+    <p class="gh">Oppure scrivi o detta l'ISBN</p>
+    <form class="group isbn" id="isbnF"><input id="isbnIn" autocomplete="off" placeholder="978 88 …" aria-label="ISBN"><button type="button" class="mic" id="micBtn" aria-label="Detta l'ISBN" aria-pressed="false"${SR ? '' : ' hidden'}>${ICON.mic}</button><button class="tb strong">Cerca</button></form>
+    <p class="heard" id="heard" hidden></p><p class="ferr" id="isbnErr" hidden></p>
+    <div class="group"><button type="button" class="row" id="goManual">Senza ISBN: titolo e autore</button></div>`});
+  $('#goScan').onclick = () => closeModal().then(() => openScanner(true));
+  $('#goPhoto').onclick = () => $('#photoIn').click();
+  $('#goManual').onclick = () => openWishReview({isbn: ''}, null);
+  $('#isbnF').onsubmit = e => { e.preventDefault(); const raw = $('#isbnIn').value, n = normIsbn(raw) || normIsbn(spokenDigits(raw)); if (!n) return isbnErr('Non sembra un ISBN valido: controlla le 13 (o 10) cifre.'); findWishIsbn(n); };
+  $('#micBtn').onclick = toggleDictation;
+  dropZone($('#addDrop'), f => photoToIsbn(f));
+}
+async function findWishIsbn(isbn) {
+  stopDictation();
+  setModal({title: 'Aggiungi ai desideri', right: null, body: `<div class="work">${ICON.spin}<p>Cerco ${isbn} nei cataloghi…</p></div>`});
+  let meta = null, failed = '';
+  const cover = findCover(isbn);
+  try { meta = await api.lookup(isbn); } catch (e) { failed = e.message; }
+  if (meta && !meta.cover) meta.cover = await cover;
+  openWishReview({...(meta || {}), isbn}, meta ? 'found' : failed ? 'failed' : 'notfound');
+}
+function openWishReview(base, how) {
+  base = {title: '', author: '', wantedBy: S.me, ...base};
+  const own = base.isbn ? S.books.filter(b => b.isbn === base.isbn) : [], dup = base.isbn && (S.wishes || []).find(w => w.isbn === base.isbn);
+  const note = dup ? '<p class="warn">È già nei desideri.</p>' : own.length ? '<p class="warn">Questo libro c\'è già in libreria.</p>' : how === 'notfound' ? '<p class="foot" style="margin-top:0">Questo ISBN non è nei cataloghi: scrivi almeno il titolo.</p>' : how === 'failed' ? '<p class="foot" style="margin-top:0">I cataloghi non rispondono adesso: scrivi almeno il titolo.</p>' : '';
+  const row = (k, l, ph) => `<label class="row"><span>${l}</span><input name="${k}" value="${esc(base[k] ?? '')}" placeholder="${esc(ph)}" autocomplete="off"></label>`;
+  openModal({title: how ? 'Nuovo desiderio' : 'Desiderio a mano', left: {label: 'Indietro', fn: () => openWishAdd()}, right: {label: 'Aggiungi', strong: true, fn: () => $('#wishF').requestSubmit()},
+    body: `${note}<form id="wishF"><div class="rvcov"><div class="cbox" id="fCov">${cvHTML(base)}</div></div>
+      <div class="group form">${row('title', 'Titolo', 'Obbligatorio')}${row('author', 'Autore', '')}</div>
+      <div class="group form"><label class="row"><span>Lo vuole</span><select name="wantedBy">${memberOptions(base.wantedBy)}</select></label>${row('notes', 'Note', 'Facoltative')}</div>
+      <div class="group form">${row('publisher', 'Editore', '')}${row('year', 'Anno', '')}${row('isbn', 'ISBN', '')}${row('cover', 'Copertina', 'Link https://…')}</div>
+      <p class="ferr" id="revErr" hidden></p><button class="bt fill wide">Aggiungi ai desideri</button></form>`});
+  const f = $('#wishF'); liveCover(f, base);
+  if (!base.title) setTimeout(() => f.title.focus(), 40);
+  f.onsubmit = async e => {
+    e.preventDefault(); const v = readForm(f); if (!v.title) { const er = $('#revErr'); er.textContent = 'Serve almeno il titolo.'; er.hidden = false; return; }
+    $$('#mRight, #wishF .bt').forEach(x => x.disabled = true);
+    try {
+      const r = await act('addWish', {wish: v, force: true}, null);
+      toast(r.status === 'duplicate' ? 'Era già nei desideri' : `«${v.title}» nei desideri`); openWishAdd();
+    } catch { $$('#mRight, #wishF .bt').forEach(x => x.disabled = false); }
+  };
+}
+async function onWishScan(isbn) {
+  beep(true);
+  const dup = (S.wishes || []).find(w => w.isbn === isbn);
+  if (dup) return logScan({k: 'dup', b: dup, title: dup.title, sub: 'Già nei desideri'});
+  const own = S.books.find(b => b.isbn === isbn);
+  if (own) return logScan({k: 'dup', b: own, title: own.title, sub: 'Ce l\'avete già in libreria'});
+  const row = logScan({k: '', title: `Cerco ${isbn}…`, sub: 'nei desideri'});
+  try {
+    const r = await api.call('addWish', {wish: {isbn, wantedBy: S.me}});
+    if (r.status === 'added') {
+      let w = r.wish;
+      if (!w.cover) { const c = await findCover(isbn); if (c) { try { w = (await api.call('updateWish', {id: w.id, patch: {cover: c}})).wish; } catch {} } }
+      if (S.wishes) S.wishes.push(w); saveCache();
+      row.replaceWith(logScan({k: 'ok', b: w, title: w.title, sub: 'Aggiunto ai desideri'}));
+    } else if (r.status === 'duplicate') { row.replaceWith(logScan({k: 'dup', b: r.wish, title: r.wish.title, sub: 'Già nei desideri'})); }
+    else if (r.status === 'owned') { r.books.forEach(mergeBook); row.replaceWith(logScan({k: 'dup', b: r.books[0], title: r.books[0].title, sub: 'Ce l\'avete già in libreria'})); }
+    else { row.replaceWith(logScan({k: 'nf', title: `ISBN ${isbn} non trovato`, sub: 'Non è nei cataloghi', btn: 'Completa', fn: () => { closeScanner(); openWishAdd(); openWishReview({isbn}, 'notfound'); }})); beep(false); }
+  } catch (e) { row.replaceWith(logScan({k: 'nf', title: `Errore con ${isbn}`, sub: e.message || 'Riprova', btn: 'Riprova', fn: () => { SC.last = ''; onScan(isbn); }})); }
 }
 
 /* ---------- scaffali, collegamento, CSV ---------- */
@@ -895,6 +1024,8 @@ const demo = (() => {
     ['Montedidio', 'Erri De Luca', 'Feltrinelli', '2001', 'Soggiorno', '', ''], ['Sette brevi lezioni di fisica', 'Carlo Rovelli', 'Adelphi', '2014', 'Studio', '', 'Marco, Giulia'], ['La forma dell\'acqua', 'Andrea Camilleri', 'Sellerio', '1994', 'Camera', '', '', 'Commissario Montalbano', '1'],
     ['Il cane di terracotta', 'Andrea Camilleri', 'Sellerio', '1996', 'Camera', '', '', 'Commissario Montalbano', '2'], ['L\'amica geniale', 'Elena Ferrante', 'e/o', '2011', 'Soggiorno', '', 'Anna', 'L\'amica geniale', '1'], ['Una questione privata', 'Beppe Fenoglio', 'Garzanti', '1963', 'Studio', '', '']];
   const db = {shelves: [...shelves], members: [...members], books: raw.map(([title, author, publisher, year, shelf, heldBy, readBy, series, seriesNo], i) => ({id: 'd' + i, isbn: '', title, subtitle: '', author, publisher, year, pages: '', lang: 'Italiano', subjects: '', series: series || '', seriesNo: seriesNo || '', shelf, copies: 1, heldBy, readBy: readBy ? readBy.split(', ') : [], notes: '', cover: '', added: `2026-0${1 + i % 9}-1${i % 9}`})),
+    wishes: [{id: 'w1', isbn: '9788806219352', title: 'Se questo è un uomo', author: 'Primo Levi', publisher: 'Einaudi', year: '2014', cover: '', wantedBy: 'Giulia', notes: 'Per la scuola', added: '2026-12-01'},
+      {id: 'w2', isbn: '', title: 'Lessico del tempo', author: 'Anna Rossi', publisher: '', year: '', cover: '', wantedBy: 'Marco', notes: '', added: '2026-11-20'}],
     loans: [{id: 'p1', bookId: 'd4', title: 'La Storia', lentBy: 'Marco', borrowedBy: 'Luca', date: '2026-10-02', due: '2026-11-15', returned: '', notes: ''}, {id: 'p2', bookId: 'd9', title: 'La luna e i falò', lentBy: 'Anna', borrowedBy: 'Sara', date: '2026-11-28', due: '', returned: '', notes: 'Le piace Pavese'}]};
   const LOOK = {'9788854500570': {title: 'Shantaram', author: 'Gregory David Roberts', publisher: 'Neri Pozza', year: '2005', lang: 'Italiano', cover: ''}, '9791255022077': {title: 'L\'ombra della montagna', author: 'Gregory David Roberts', publisher: 'Neri Pozza', year: '2024', pages: 432, lang: 'Italiano', cover: ''},
     '9788806219352': {title: 'Se questo è un uomo', author: 'Primo Levi', publisher: 'Einaudi', year: '2014', pages: 219, lang: 'Italiano', cover: 'https://covers.openlibrary.org/b/id/12311586-L.jpg'}};
@@ -912,6 +1043,10 @@ const demo = (() => {
       if (a === 'setRead') { const b = find(p.id); b.readBy = b.readBy.filter(x => x !== p.member); if (p.read) b.readBy.push(p.member); return {book: clone(b)}; }
       if (a === 'lend') { const b = find(p.id); if (!p.borrowedBy) throw new Error('Scrivi a chi lo presti.'); b.heldBy = ''; const l = {id: id('p'), bookId: b.id, title: b.title, lentBy: p.lentBy, borrowedBy: p.borrowedBy, date: today(), due: p.due || '', returned: '', notes: p.notes || ''}; db.loans.push(l); return {loan: clone(l), book: clone(b)}; }
       if (a === 'returnLoan') { const l = db.loans.find(x => x.id === p.loanId); l.returned = today(); const b = db.books.find(x => x.id === l.bookId); if (b && p.shelf !== undefined) b.shelf = p.shelf; return {loan: clone(l), book: b ? clone(b) : null}; }
+      if (a === 'addWish') { const f = {...p.wish}; if (f.isbn) { const d = db.wishes.find(w => w.isbn === f.isbn); if (d) return {status: 'duplicate', wish: clone(d)}; if (!p.force && db.books.some(x => x.isbn === f.isbn)) return {status: 'owned', books: clone(db.books.filter(x => x.isbn === f.isbn))}; if (!f.title) { const m = LOOK[f.isbn]; if (!m) return {status: 'notfound', isbn: f.isbn}; Object.assign(f, {title: m.title, author: m.author, publisher: m.publisher, year: m.year, cover: m.cover}); } } if (!f.title) throw new Error('Serve almeno il titolo.'); const w = {isbn: '', author: '', publisher: '', year: '', cover: '', wantedBy: '', notes: '', ...f, id: id('w'), added: today()}; db.wishes.push(w); return {status: 'added', wish: clone(w)}; }
+      if (a === 'updateWish') { const w = db.wishes.find(x => x.id === p.id); Object.assign(w, p.patch); return {wish: clone(w)}; }
+      if (a === 'deleteWish') { db.wishes = db.wishes.filter(x => x.id !== p.id); return {ok: true, removedWishes: [p.id]}; }
+      if (a === 'wishToBook') { const w = db.wishes.find(x => x.id === p.id); const b = {copies: 1, readBy: [], heldBy: '', subtitle: '', subjects: '', series: '', seriesNo: '', notes: '', lang: '', pages: '', isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, shelf: p.shelf || '', id: id('d'), added: today()}; db.books.push(b); db.wishes = db.wishes.filter(x => x.id !== p.id); return {book: clone(b), removedWishes: [p.id]}; }
       if (a === 'addMember') { if (!db.members.includes(p.name)) db.members.push(p.name); return {members: [...db.members]}; }
       if (a === 'removeMember') { db.members = db.members.filter(x => x !== p.name); return {members: [...db.members]}; }
       if (a === 'addShelf') { if (!db.shelves.includes(p.name)) db.shelves.push(p.name); return {shelves: [...db.shelves]}; }

@@ -16,7 +16,7 @@
  */
 
 const APP_URL = 'https://filmauri.github.io/libreria/';
-const VERSION = 5; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
+const VERSION = 6; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
 
 const SPEC = {
   books: {name: 'Libri', cols: [
@@ -29,6 +29,9 @@ const SPEC = {
     ['date', 'Data'], ['due', 'Restituzione prevista'], ['returned', 'Restituito'], ['notes', 'Note']]},
   members: {name: 'Persone', cols: [['name', 'Nome']]},
   shelves: {name: 'Scaffali', cols: [['name', 'Nome']]},
+  wishes: {name: 'Desideri', cols: [
+    ['id', 'ID'], ['isbn', 'ISBN'], ['title', 'Titolo'], ['author', 'Autore'], ['publisher', 'Editore'], ['year', 'Anno'],
+    ['cover', 'Copertina'], ['wantedBy', 'Chi lo vuole'], ['notes', 'Note'], ['added', 'Aggiunto']]},
 };
 const TEXT_COLS = ['ID', 'ISBN', 'ID libro', 'Data', 'Restituzione prevista', 'Restituito', 'Aggiunto', 'N. serie', 'Anno'];
 
@@ -184,6 +187,10 @@ function dispatch_(b) {
     case 'removeMember': return {members: removeName_(ss, SPEC.members, b.name)};
     case 'addShelf': return {shelves: addName_(ss, SPEC.shelves, b.name)};
     case 'removeShelf': return {shelves: removeName_(ss, SPEC.shelves, b.name)};
+    case 'addWish': return addWish_(ss, b);
+    case 'updateWish': return updateWish_(ss, b.id, b.patch || {});
+    case 'deleteWish': return deleteWish_(ss, b.id);
+    case 'wishToBook': return wishToBook_(ss, b);
     default: throw new Error('Azione sconosciuta: ' + b.action);
   }
 }
@@ -204,6 +211,7 @@ function readAll_() {
     loans: table_(ss, SPEC.loans, true).rows.map(function (r) { return toLoan_(r.obj); }),
     members: table_(ss, SPEC.members).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
+    wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) { return toWish_(r.obj); }),
     updatedAt: new Date().toISOString(),
     version: VERSION,
   };
@@ -220,7 +228,7 @@ function table_(ss, spec, withIds) {
     const obj = {};
     spec.cols.forEach(function (c) { obj[c[0]] = map[c[0]] === undefined ? '' : row[map[c[0]]]; });
     if (withIds && !str_(obj.id) && map.id !== undefined) {
-      obj.id = newId_(spec === SPEC.loans ? 'P' : 'L');
+      obj.id = newId_(spec === SPEC.loans ? 'P' : spec === SPEC.wishes ? 'D' : 'L');
       sh.getRange(i + 1, map.id + 1).setValue(obj.id);
     }
     rows.push({n: i + 1, obj: obj, raw: row});
@@ -245,9 +253,97 @@ function toBook_(o) {
   };
 }
 
+function toWish_(o) {
+  return {id: str_(o.id), isbn: str_(o.isbn).replace(/[^0-9X]/gi, ''), title: str_(o.title), author: str_(o.author), publisher: str_(o.publisher),
+    year: str_(o.year), cover: str_(o.cover), wantedBy: str_(o.wantedBy), notes: str_(o.notes), added: day_(o.added)};
+}
+
 function toLoan_(o) {
   return {id: str_(o.id), bookId: str_(o.bookId), title: str_(o.title), lentBy: str_(o.lentBy), borrowedBy: str_(o.borrowedBy),
     date: day_(o.date), due: day_(o.due), returned: day_(o.returned), notes: str_(o.notes)};
+}
+
+/* ---------------- desideri ---------------- */
+
+const WISH_FIELDS = ['isbn', 'title', 'author', 'publisher', 'year', 'cover', 'wantedBy', 'notes'];
+
+function cleanWish_(fields) {
+  const o = {};
+  WISH_FIELDS.forEach(function (k) {
+    if (fields[k] === undefined) return;
+    let v = String(fields[k] === null ? '' : fields[k]).trim().slice(0, 500);
+    if (k === 'isbn') v = isbn13_(v) || v.replace(/[^0-9X]/gi, '');
+    if (k === 'cover' && v && !/^https:\/\//.test(v)) v = '';
+    o[k] = v;
+  });
+  return o;
+}
+
+function findWish_(t, id) {
+  const r = t.rows.filter(function (x) { return str_(x.obj.id) === String(id); })[0];
+  if (!r) throw new Error('Desiderio non trovato: aggiorna la pagina.');
+  return r;
+}
+
+function addWish_(ss, b) {
+  const f = cleanWish_(b.wish || {});
+  const t = table_(ss, SPEC.wishes, true);
+  if (f.isbn) {
+    const dup = t.rows.filter(function (r) { return isbn13_(r.obj.isbn) === f.isbn; })[0];
+    if (dup) return {status: 'duplicate', wish: toWish_(dup.obj)};
+    const owned = table_(ss, SPEC.books, true).rows.filter(function (r) { return isbn13_(r.obj.isbn) === f.isbn; });
+    if (owned.length && !b.force) return {status: 'owned', books: owned.map(function (r) { return toBook_(r.obj); })};
+    if (!f.title) {
+      const m = lookupIsbn_(f.isbn);
+      if (!m) return {status: 'notfound', isbn: f.isbn};
+      ['title', 'author', 'publisher', 'year', 'cover'].forEach(function (k) { if (!f[k] && m[k]) f[k] = str_(m[k]); });
+    }
+  }
+  if (!f.title) throw new Error('Serve almeno il titolo.');
+  const obj = Object.assign({}, f, {id: newId_('D'), added: today_()});
+  append_(t, SPEC.wishes, obj);
+  return {status: 'added', wish: toWish_(obj)};
+}
+
+function updateWish_(ss, id, patch) {
+  const t = table_(ss, SPEC.wishes, true);
+  const r = findWish_(t, id);
+  const f = cleanWish_(patch);
+  write_(t, r.n, f);
+  return {wish: toWish_(Object.assign({}, r.obj, f))};
+}
+
+function deleteWish_(ss, id) {
+  const t = table_(ss, SPEC.wishes, true);
+  const r = findWish_(t, id);
+  t.sh.deleteRow(r.n);
+  return {ok: true, removedWishes: [String(id)]};
+}
+
+// toglie dai desideri i libri appena entrati in libreria
+function dropWishes_(ss, isbn) {
+  isbn = isbn13_(isbn);
+  if (!isbn || !ss.getSheetByName(SPEC.wishes.name)) return [];
+  const t = table_(ss, SPEC.wishes, true);
+  const hit = t.rows.filter(function (r) { return isbn13_(r.obj.isbn) === isbn; });
+  hit.slice().reverse().forEach(function (r) { t.sh.deleteRow(r.n); });
+  return hit.map(function (r) { return str_(r.obj.id); });
+}
+
+// «L'ho preso»: il desiderio diventa un libro della libreria
+function wishToBook_(ss, b) {
+  const t = table_(ss, SPEC.wishes, true);
+  const w = toWish_(findWish_(t, b.id).obj);
+  const book = {isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, shelf: str_(b.shelf)};
+  if (w.isbn) {
+    const m = lookupIsbn_(w.isbn);
+    if (m) Object.keys(m).forEach(function (k) { if (!book[k] && EDITABLE.indexOf(k) >= 0) book[k] = m[k]; });
+  }
+  const r = addBook_(ss, {book: book});
+  const left = table_(ss, SPEC.wishes, true).rows.filter(function (x) { return str_(x.obj.id) === w.id; })[0];
+  if (left) table_(ss, SPEC.wishes, true).sh.deleteRow(left.n);
+  r.removedWishes = (r.removedWishes || []).concat(left ? [w.id] : []);
+  return r;
 }
 
 /* ---------------- scrittura ---------------- */
@@ -320,7 +416,7 @@ function addBook_(ss, b) {
   }
   const obj = Object.assign({copies: 1}, f, {id: newId_('L'), added: today_()});
   append_(t, SPEC.books, fromBook_(obj));
-  return {book: toBook_(obj)};
+  return {book: toBook_(obj), removedWishes: dropWishes_(ss, f.isbn)};
 }
 
 function scanIsbn_(ss, b) {
@@ -334,7 +430,7 @@ function scanIsbn_(ss, b) {
   const f = clean_(m);
   const obj = Object.assign({copies: 1}, f, {isbn: isbn, shelf: str_(b.shelf), id: newId_('L'), added: today_()});
   append_(t, SPEC.books, fromBook_(obj));
-  return {status: 'added', book: toBook_(obj)};
+  return {status: 'added', book: toBook_(obj), removedWishes: dropWishes_(ss, isbn)};
 }
 
 function addCopy_(ss, b) {

@@ -10,7 +10,7 @@ A catalogue of the books at home, used on the phone like an app. Your data stays
 
 You add a book by scanning its barcode, photographing the back cover, or typing or dictating the ISBN. Title, author, publisher, year and cover are filled in from the Italian library catalogue (SBN), Open Library and Google Books.
 
-Then you can browse by cover or as a list, search, and filter by shelf. For each book you can see who has it, lend it with a return date, and mark it as read. A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. The app works offline and installs on the home screen.
+Then you can browse by cover or as a list, search, and filter by shelf. For each book you can see who has it, lend it with a return date, and mark it as read. A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. A Wishes tab keeps the books you'd like to buy, each with a link to Amazon; when one comes home, it moves to the library with one tap. The app works offline and installs on the home screen.
 
 ## Get started
 
@@ -28,7 +28,7 @@ The link contains your sheet's secret key, so only share it with people you live
 
 ## How it works
 
-The app is a static page on GitHub Pages. It stores nothing itself. Your sheet has four tabs: Libri (books), Prestiti (loans), Persone (people) and Scaffali (shelves). The script bound to the sheet reads and writes them and looks up ISBNs. Your devices talk straight to your script, so nobody else can see your books, including whoever runs this repository.
+The app is a static page on GitHub Pages. It stores nothing itself. Your sheet has five tabs: Libri (books), Prestiti (loans), Persone (people), Scaffali (shelves) and Desideri (wishes). The script bound to the sheet reads and writes them and looks up ISBNs. Your devices talk straight to your script, so nobody else can see your books, including whoever runs this repository.
 
 ```
 index.html, app.js, style.css    the app
