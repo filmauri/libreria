@@ -428,24 +428,68 @@ const setAddCats = c => { S.addCats = c; LS.set('lib.addCats', c); };
 const addCats = () => catsOn() ? S.addCats.filter(c => categoriesAll().includes(c)) : [];
 
 /* io */
+const MONTHS = ['G', 'F', 'M', 'A', 'M', 'G', 'L', 'A', 'S', 'O', 'N', 'D'];
+const sinceLabel = iso => { if (!parseDay(iso)) return ''; const d = Math.round((parseDay(today()) - parseDay(iso)) / 864e5); return d <= 0 ? 'da oggi' : d === 1 ? 'da ieri' : d < 60 ? `da ${d} giorni` : `dal ${fmtDay(iso)}`; };
+// quando ho finito un libro: l'ultima data segnata, se c'è
+const finishedOn = id => rowsOf('Letture').reduce((m, r) => r['ID libro'] === id && r.Finito > m ? r.Finito : m, '');
+function nowHTML(b, reading) {
+  const since = reading ? sinceLabel(reading.Iniziato) : '', where = b.heldBy === S.me ? '' : statusOf(b).short;
+  const meta = [since && since[0].toUpperCase() + since.slice(1), where].filter(Boolean).join(' · ');
+  return `<article class="now${reading ? '' : ' next'}" data-id="${esc(b.id)}"><span class="cbox">${cvHTML(b)}</span><div class="now-b">
+    <p class="now-k">${reading ? 'Stai leggendo' : 'Il prossimo della tua lista'}</p><p class="now-t"><b>${esc(b.title)}</b><span>${esc(b.author)}</span></p>${meta ? `<p class="now-w">${esc(meta)}</p>` : ''}
+    <div class="now-a">${reading ? `<button type="button" class="bt fill sm" data-io="done">Finito</button><button type="button" class="bt gray sm" data-io="stop">Smetto</button>` : `<button type="button" class="bt fill sm" data-io="start">Inizio a leggerlo</button>`}</div></div></article>`;
+}
+function yearHTML(total) {
+  const year = today().slice(0, 4), now = +today().slice(5, 7) - 1, per = new Array(12).fill(0);
+  for (const r of rowsOf('Letture')) if ((r.Finito || '').startsWith(year)) per[+r.Finito.slice(5, 7) - 1]++;
+  const n = finishedThisYear(), top = Math.max(1, ...per);
+  return `<section class="year" aria-label="Il tuo ${year}: ${plural(n, 'libro finito', 'libri finiti')}"><p class="year-n"><b>${n}</b><span>${n === 1 ? 'libro letto' : 'libri letti'} nel ${year}</span></p>
+    <div class="bars" aria-hidden="true">${per.map((v, m) => `<span class="mbar${m === now ? ' cur' : ''}${m > now ? ' fut' : ''}"><em>${v || ''}</em><i style="height:${v ? Math.max(5, Math.round(v / top * 34)) : 3}px"></i><small>${MONTHS[m]}</small></span>`).join('')}</div>
+    <button type="button" class="year-all" data-go="read">${plural(total, 'libro', 'libri')} in tutto ›</button></section>`;
+}
 function renderIo() {
   const v = $('#v-io');
   if (!S.me) {
-    v.innerHTML = `<h1 class="large">Io</h1><p class="sub">Dimmi chi sei per vedere i tuoi libri.</p>${notice()}${chooserHTML()}`;
+    v.innerHTML = `<h1 class="large">I miei libri</h1><p class="sub">Dimmi chi sei per vedere i tuoi libri.</p>${notice()}${chooserHTML()}`;
     bindChooser(v, () => renderAll()); return;
   }
-  const held = S.books.filter(b => b.heldBy === S.me), lent = S.loans.filter(l => !l.returned && l.lentBy === S.me), read = S.books.filter(b => b.readBy.includes(S.me));
-  const h = new Date().getHours(), hi = h < 13 ? 'Buongiorno' : h < 18 ? 'Buon pomeriggio' : 'Buonasera';
-  const strip = (title, items, cap) => items.length ? `<div class="shelf-h"><h2>${title}</h2></div><div class="strip">${items.map(x => cellHTML(x.b || x, cap ? cap(x) : undefined)).join('')}</div>` : '';
-  v.innerHTML = `<h1 class="large">Io</h1><div class="hello">${avatar(S.me, 56)}<div><b style="font-size:20px">${hi}, ${esc(S.me)}</b><p>Tocca la tua iniziale in alto per cambiare persona.</p></div></div>${notice()}
-    <div class="stats"><button type="button" class="stat" data-go="held"><b>${held.length}</b><span>Li hai tu</span></button><button type="button" class="stat" data-go="lent"><b>${lent.length}</b><span>Hai prestato</span></button><button type="button" class="stat" data-go="read"><b>${read.length}</b><span>Letti</span></button></div>
-    ${genOn() ? `<p class="sub">${plural(finishedThisYear(), 'libro finito', 'libri finiti')} nel ${today().slice(0, 4)}</p>${strip('Sto leggendo', myReading().map(r => S.byId.get(r['ID libro'])).filter(Boolean), x => `dal ${fmtDay(readingOf(x.id).Iniziato)}`)}${strip('Da leggere', myToRead().map(r => S.byId.get(r['ID libro'])).filter(Boolean), () => '')}${myToRead().length > 1 ? '<div class="btns"><button type="button" class="bt gray sm" id="reorder" style="flex:none">Cambia ordine</button></div>' : ''}` : ''}
-    <div id="s-held">${strip('Li hai tu', held)}</div>
-    <div id="s-lent">${strip('Hai prestato', lent.map(l => ({b: S.byId.get(l.bookId) || stubBook(l), l})).filter(x => x.b), x => `a ${x.l.borrowedBy}${daysLate(x.l) > 0 ? ' · in ritardo' : ` · dal ${fmtDay(x.l.date)}`}`)}</div>
-    <div id="s-read">${strip('Letti da te', read, () => '')}</div>
-    ${!held.length && !lent.length && !read.length && !myReading().length && !myToRead().length ? '<p class="empty">Qui compariranno i libri che hai in mano, quelli che hai prestato e quelli che hai letto. Apri un libro dalla Libreria per segnarlo.</p>' : ''}`;
+  const byId = r => S.byId.get(r['ID libro']), gen = genOn();
+  const held = S.books.filter(b => b.heldBy === S.me), lent = S.loans.filter(l => !l.returned && l.lentBy === S.me);
+  const read = S.books.filter(b => b.readBy.includes(S.me));
+  const reading = gen ? myReading().filter(byId).sort((a, b) => b.Iniziato.localeCompare(a.Iniziato)) : [];
+  const next = gen ? myToRead().map(byId).filter(b => b && !readingOf(b.id)) : [];
+  const recent = S.books.filter(b => owned(b) && b.added).sort((a, b) => b.added.localeCompare(a.added)).slice(0, 18);
+  const wishes = (wishesOn() && S.wishes || []).slice().sort((a, b) => (b.wantedBy === S.me) - (a.wantedBy === S.me) || (b.added || '').localeCompare(a.added || ''));
+  const section = (id, title, n, cells, extra) => cells ? `<section id="s-${id}"><div class="shelf-h"><h2>${title}</h2><span class="shelf-r">${n ? `<span class="cnt">${n}</span>` : ''}${extra || ''}</span></div><div class="strip">${cells}</div></section>` : '';
+  const cells = (list, cap) => list.map(b => cellHTML(b, cap ? cap(b) : undefined)).join('');
+  const pills = [[reading.length, 'in lettura', 'now'], [next.length, 'da leggere', 'next'], [held.length, 'con te', 'held'], [lent.length, lent.length === 1 ? 'prestato' : 'prestati', 'lent']]
+    .filter(p => p[0]).map(([n, label, go]) => `<button type="button" class="ipill" data-go="${go}"><b>${n}</b><span>${label}</span></button>`).join('');
+  // Letti: un gruppo per anno, dal più recente; quelli senza data in fondo
+  const years = new Map();
+  for (const b of read.slice().sort((a, b) => finishedOn(b.id).localeCompare(finishedOn(a.id)) || a._t.localeCompare(b._t))) { const y = finishedOn(b.id).slice(0, 4); if (!years.has(y)) years.set(y, []); years.get(y).push(b); }
+  const readHTML = !read.length ? '' : `<section id="s-read"><div class="shelf-h"><h2>Letti</h2><span class="shelf-r"><span class="cnt">${read.length}</span></span></div>${[...years].map(([y, list]) => `${years.size > 1 || y ? `<h3 class="yr">${y || 'Senza data'} <small>${plural(list.length, 'libro', 'libri')}</small></h3>` : ''}<div class="strip">${cells(list, b => y ? fmtDay(finishedOn(b.id)) : '')}</div>`).join('')}</section>`;
+  const nows = reading.length ? reading.map(r => nowHTML(byId(r), r)).join('') : next.length ? nowHTML(next[0]) : '';
+  v.innerHTML = `<h1 class="large">I miei libri</h1>${notice()}
+    ${pills ? `<div class="pills">${pills}</div>` : ''}
+    ${nows ? `<section id="s-now"><div class="nows${reading.length > 1 ? ' many' : ''}">${nows}</div></section>` : ''}
+    ${gen && read.length ? yearHTML(read.length) : ''}
+    ${section('next', 'Da leggere', next.length, cells(next), next.length > 1 ? '<button type="button" class="tb" id="reorder">Ordina</button>' : '')}
+    ${section('held', 'Con te', held.length, cells(held, b => b.shelf ? `Posto: ${b.shelf}` : ''))}
+    ${section('wish', 'Da comprare', wishes.length, wishes.map(wishCellHTML).join(''), '<button type="button" class="tb" id="wishAll">Vedi tutti</button>')}
+    ${section('lent', 'Hai prestato', lent.length, lent.map(l => ({b: S.byId.get(l.bookId) || stubBook(l), l})).map(({b, l}) => cellHTML(b, `a ${l.borrowedBy}${daysLate(l) > 0 ? ' · in ritardo' : l.date ? ' · ' + sinceLabel(l.date) : ''}`)).join(''))}
+    ${readHTML}
+    ${!held.length && !lent.length && !read.length && !next.length && !reading.length ? '<div class="empty"><b>Ancora niente qui</b>Apri un libro dalla Libreria e scegli «Sto leggendo», «Aggiungi a Da leggere» o «Segna come letto».<div class="btns"><button type="button" class="bt fill" id="toLib">Apri la Libreria</button></div></div>' : ''}
+    ${section('recent', 'Aggiunti di recente', 0, cells(recent, b => fmtDay(b.added)))}`;
   $('#reorder', v)?.addEventListener('click', openReorder);
-  v.querySelectorAll('.stat').forEach(s => s.onclick = () => $('#s-' + s.dataset.go)?.scrollIntoView({behavior: RM.matches ? 'auto' : 'smooth', block: 'start'}));
+  $('#wishAll', v)?.addEventListener('click', () => setTab('desideri'));
+  $('#toLib', v)?.addEventListener('click', () => setTab('libreria'));
+  v.querySelectorAll('[data-wish]').forEach(c => c.onclick = () => openWish(c.dataset.wish));
+  v.querySelectorAll('[data-go]').forEach(s => s.onclick = () => $('#s-' + s.dataset.go)?.scrollIntoView({behavior: RM.matches ? 'auto' : 'smooth', block: 'start'}));
+  v.querySelectorAll('[data-io]').forEach(btn => btn.onclick = e => {
+    e.stopPropagation();
+    const b = S.byId.get(btn.closest('[data-id]').dataset.id); btn.disabled = true;
+    Promise.resolve(btn.dataset.io === 'done' ? toggleRead(b, true) : toggleReading(b)).finally(() => { btn.disabled = false; });
+  });
 }
 const stubBook = l => prep({id: l.bookId || 'stub-' + l.id, title: l.title, author: '', readBy: [], copies: 1, stub: true});
 
@@ -1309,8 +1353,9 @@ function toggleReading(b) {
   if (want) { ops.push(delRow('DaLeggere', want.ID)); back.push(addRow('DaLeggere', rowValues(want), want.ID)); }
   return step(ops, back, 'Buona lettura');
 }
-async function toggleRead(b) {
-  const read = !b.readBy.includes(S.me), ops = [], back = [];
+// finish: «Finito» segna letto anche un libro già letto una volta (rilettura)
+async function toggleRead(b, finish) {
+  const was = b.readBy.includes(S.me), read = finish || !was, ops = [], back = [];
   if (genOn()) {
     const open = readingOf(b.id), want = toReadRow(b.id);
     if (read) {
@@ -1321,7 +1366,7 @@ async function toggleRead(b) {
   }
   const set = v => act('setRead', {id: b.id, member: S.me, read: v});
   try { await set(read); if (ops.length) await write(ops); } catch { return; }
-  undoable(read ? 'Segnato come letto' : 'Tolto dai letti', async () => { await set(!read); if (back.length) await write(back); });
+  undoable(read ? 'Segnato come letto' : 'Tolto dai letti', async () => { if (was !== read) await set(was); if (back.length) await write(back); });
 }
 function openReorder() {
   const draw = () => setModal({body: `<div class="group">${myToRead().map((r, i) => `<div class="row plain"><span>${esc(S.byId.get(r['ID libro'])?.title || 'Libro rimosso')}</span>${i ? `<button type="button" class="tb" data-up="${i}">Su</button>` : ''}</div>`).join('')}</div>`});
