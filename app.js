@@ -258,7 +258,8 @@ function renderAll() {
   if (S.tab !== 'libreria') { $('#index').hidden = true; document.body.classList.remove('has-index'); }
 }
 const notice = () => S.readOnly ? `<p class="warn">Stai sfogliando ${S.libName ? `«${esc(S.libName)}»` : 'una libreria'} in sola lettura. <a href="guida.html" target="_blank" rel="noopener">Fanne una tua</a></p>` : S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
-  : S.scriptVersion && S.scriptVersion < SCRIPT_MIN ? '<p class="warn">Lo script del foglio è di una versione vecchia e qualcosa potrebbe non funzionare. Aggiornalo con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>' : '';
+  : S.scriptVersion && S.scriptVersion < SCRIPT_MIN ? '<p class="warn">Lo script del foglio è di una versione vecchia e qualcosa potrebbe non funzionare. Aggiornalo con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>'
+  : S.scriptVersion && S.scriptVersion < CAT_MIN ? '<p class="warn">Novità: le categorie. Per usarle aggiorna lo script del tuo foglio con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>' : '';
 
 /* libreria */
 function libList() {
