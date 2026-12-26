@@ -292,3 +292,7 @@ a.bt{text-decoration:none}
 /* sola lettura: solo libreria e desideri */
 body.ro .tab[data-tab=io], body.ro .tab[data-tab=persone], body.ro .tab[data-tab=prestiti], body.ro #addBtn, body.ro #meBtn{display:none}
 body.ro .tabbar-in{grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px}
+
+/* Safari: il contenuto dei pulsanti va stirato esplicitamente */
+.cell{align-items:stretch;min-width:0}
+.cbox{width:100%}
