@@ -166,6 +166,7 @@ function doPost(e) {
     if (body.action === 'data') return json_(readAll_());
     if (body.action === 'lookup') return json_({result: lookupIsbn_(isbn13_(body.isbn))});
     if (body.action === 'shareInfo') return json_(shareInfo_(body));
+    if (body.action === 'resolveLink') return json_({url: resolveLink_(body.url)});
     const lock = LockService.getScriptLock();
     lock.waitLock(25000);
     try { return json_(dispatch_(body)); } finally { lock.releaseLock(); }
@@ -212,10 +213,11 @@ function readPublic_() {
   });
   out.readOnly = true;
   out.name = props.getProperty('LIBRARY_NAME') || '';
-  out.books = table_(ss, SPEC.books, true).rows.map(function (r) {
+  // i libri dati via e quelli che ci hanno prestato non sono «la nostra libreria»
+  out.books = table_(ss, SPEC.books, true).rows.filter(function (r) { return !r.extra['Non più in casa'] && !r.extra['Prestato a noi da']; }).map(function (r) {
     const b = toBook_(r.obj), o = {x: {}};
     PUBLIC_BOOK.forEach(function (k) { o[k] = b[k]; });
-    Object.keys(r.extra).forEach(function (h) { if (extra.indexOf(norm_(h)) >= 0) o.x[h] = r.extra[h]; });
+    Object.keys(r.extra).forEach(function (h) { if (h === 'Formato' || extra.indexOf(norm_(h)) >= 0) o.x[h] = r.extra[h]; });
     if (lent[b.id]) o.lent = true;
     return o;
   });
@@ -225,6 +227,15 @@ function readPublic_() {
   out.shelves = table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String);
   out.version = VERSION;
   return out;
+}
+
+// i link corti di Amazon (quelli di «Condividi») dicono il libro solo dopo il rimando: si seguono solo quei domini
+function resolveLink_(url) {
+  url = String(url || '');
+  if (!/^https:\/\/(amzn\.eu|amzn\.to|a\.co)\/[\w\/-]+$/.test(url)) throw new Error('Link non riconosciuto');
+  const h = UrlFetchApp.fetch(url, {followRedirects: false, muteHttpExceptions: true}).getHeaders();
+  const to = String(h.Location || h.location || '');
+  return /^https:\/\/(www\.)?amazon\.[a-z.]+\//.test(to) ? to : '';
 }
 
 function auth_(token) {
@@ -388,7 +399,8 @@ function write2_(ss, ops) {
     let n = 0;
     for (let i = 1; i < data.length && !n; i++) if (str_(data[i][k]) === str_(o.id)) n = i + 1;
     if (o.op === 'del') { if (n && str_(o.id)) sh.deleteRow(n); return; }
-    if (o.op === 'set' && n && str_(o.id)) return put(n);
+    // un «add» ripetuto (la risposta si era persa) aggiorna la stessa riga invece di duplicarla
+    if (o.op !== 'del' && n && str_(o.id)) return put(n);
     if (o.op !== 'add' && !o.upsert) throw new Error('Riga non trovata: aggiorna la pagina.');
     n = sh.getLastRow() + 1;
     if (n > sh.getMaxRows()) sh.insertRowAfter(sh.getMaxRows());

@@ -113,7 +113,7 @@ function setData(d) {
   S.loans = d.loans || []; S.members = d.members || []; S.shelves = d.shelves || [];
   S.wishes = Array.isArray(d.wishes) ? d.wishes : null;
   S.readOnly = !!d.readOnly; S.libName = d.name || '';
-  S.settings = d.settings || {}; S.sheetUrl = d.sheetUrl || '';
+  S.settings = d.settings || {}; S.sheetUrl = d.sheetUrl || ''; S.tables = d.tables || {};
   document.body.classList.toggle('ro', S.readOnly);
   derive();
 }
@@ -124,9 +124,17 @@ function derive() {
 // le risposte alle singole azioni non riportano le colonne aggiuntive (x): si tengono quelle che c'erano
 function mergeBook(b) { if (!b) return; const i = S.books.findIndex(x => x.id === b.id); const nb = prep({...b, x: b.x || S.books[i]?.x, readBy: b.readBy || [], categories: listOf(b.categories)}); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
 function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = {...l, x: l.x || S.loans[i].x}; else S.loans.push(l); derive(); }
-function saveCache() { if (!S.demo && !S.viewing) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, categories: S.categories, wishes: S.wishes, settings: S.settings, sheetUrl: S.sheetUrl, version: S.scriptVersion}); }
+function saveCache() { if (!S.demo && !S.viewing) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, categories: S.categories, wishes: S.wishes, settings: S.settings, sheetUrl: S.sheetUrl, tables: S.tables, version: S.scriptVersion}); }
+const FORMATS = ['Kindle', 'Apple Books', 'eBook', 'Audiolibro'];
+const gone = b => b.x['Non più in casa'] || '';
+const borrowed = b => b.x['Prestato a noi da'] || '';
+const owned = b => !gone(b) && !borrowed(b);
+const digital = b => !!b.x.Formato && !b.shelf;
 function statusOf(b) {
   const l = S.loanOf.get(b.id);
+  if (!l && gone(b)) return {k: 'held', text: `Non più in casa · ${gone(b)}`, short: gone(b)};
+  if (!l && borrowed(b)) return {k: 'held', text: `Ce l'ha prestato ${borrowed(b)}`, short: `Di ${borrowed(b)}`};
+  if (!l && digital(b)) return {k: 'shelf', text: `Su ${b.x.Formato}`, short: b.x.Formato};
   if (l) { const late = daysLate(l); return {k: 'loan', text: `Prestato a ${l.borrowedBy}`, short: `Prestato a ${l.borrowedBy}`, late, l}; }
   if (b.heldBy) return {k: 'held', text: b.heldBy === S.me ? 'Ce l\'hai tu' : `Ce l'ha ${b.heldBy}`, short: b.heldBy === S.me ? 'Ce l\'hai tu' : `Ce l'ha ${b.heldBy}`};
   if (b.lent) return {k: 'loan', text: 'In prestito', short: 'In prestito', late: 0};
@@ -199,9 +207,38 @@ async function fillMissingCovers() {
   }
   filling = false;
 }
+// senza rete le modifiche che si possono ripetere senza danni restano sul telefono e partono dopo
+const QUEUEABLE = ['updateBook', 'setRead', 'write'];
+function queueLocally(action, payload) {
+  LS.set('lib.outbox', [...LS.get('lib.outbox', []), {action, payload}]);
+  const b = S.byId.get(payload.id);
+  if (action === 'updateBook') return {book: {...b, ...payload.patch}};
+  if (action === 'setRead') return {book: {...b, readBy: [...b.readBy.filter(x => x !== payload.member), ...(payload.read ? [payload.member] : [])]}};
+  return {ok: true};
+}
+let flushing = false;
+async function flushOutbox() {
+  if (flushing || S.demo || S.viewing || !S.cfg) return; flushing = true;
+  let q = LS.get('lib.outbox', []), sent = 0, lost = 0;
+  while (q.length) {
+    try { await api.call(q[0].action, q[0].payload); sent++; }
+    catch (e) { if (e instanceof TypeError || /non risponde/.test(e.message)) break; lost++; console.warn(e); }
+    q = LS.get('lib.outbox', []).slice(1); LS.set('lib.outbox', q);
+  }
+  flushing = false;
+  if (lost) toast(`${plural(lost, 'modifica non è passata', 'modifiche non sono passate')}: controlla i libri`, 4200);
+  else if (sent && !q.length) toast('Modifiche inviate al foglio');
+}
 async function act(action, payload, okMsg) {
   try {
-    const r = await api.call(action, payload);
+    let r;
+    try {
+      if (LS.get('lib.outbox', []).length && !S.demo) { await flushOutbox(); if (LS.get('lib.outbox', []).length) throw new TypeError('in coda'); }
+      r = await api.call(action, payload);
+    } catch (e) {
+      if (S.demo || !QUEUEABLE.includes(action) || !(e instanceof TypeError || navigator.onLine === false)) throw e;
+      r = queueLocally(action, payload); okMsg = 'Salvato sul telefono: parte quando torna la rete';
+    }
     if (r.book) mergeBook(r.book);
     if (r.loan) mergeLoan(r.loan);
     if (r.members) S.members = r.members;
@@ -226,13 +263,20 @@ const remindersOn = () => genOn() && S.settings?.promemoria === 'si';
 const stars = n => n >= 1 && n <= 5 ? '★'.repeat(n) + '☆'.repeat(5 - n) : '';
 const emailOf = name => { const k = fold(name).trim(); return k ? [...S.loans].reverse().find(l => fold(l.borrowedBy).trim() === k && l.x?.Email)?.x.Email || '' : ''; };
 // scrive colonne o impostazioni con i nomi usati nel foglio, poi allinea la copia sul telefono
-async function write(ops, okMsg) {
-  await act('write', {ops});
+function applyOps(ops) {
   for (const o of ops) {
+    if (!['Libri', 'Prestiti', 'Impostazioni'].includes(o.table)) {
+      const list = S.tables[o.table] ||= [], i = list.findIndex(r => r.ID === o.id), v = Object.fromEntries(Object.entries(o.values || {}).map(([k, x]) => [k, String(x)]));
+      if (o.op === 'del') { if (i >= 0) list.splice(i, 1); } else if (i >= 0) Object.assign(list[i], v); else list.push({ID: o.id, ...v});
+      continue;
+    }
     if (o.table === 'Impostazioni') S.settings = {...S.settings, [o.id]: String(o.values.Valore)};
     const row = o.table === 'Libri' ? S.byId.get(o.id) : o.table === 'Prestiti' ? S.loans.find(l => l.id === o.id) : null;
-    if (row) { row.x = {...row.x}; for (const [k, v] of Object.entries(o.values)) if (v === '') delete row.x[k]; else row.x[k] = String(v); }
+    if (row) { row.x = {...row.x}; for (const [k, v] of Object.entries(o.values)) if (k === 'Letto da') row.readBy = listOf(v); else if (v === '') delete row.x[k]; else row.x[k] = String(v); }
   }
+}
+async function write(ops, okMsg) {
+  for (let i = 0; i < ops.length; i += 80) { const part = ops.slice(i, i + 80); await act('write', {ops: part}); applyOps(part); }
   saveCache(); renderAll(); refreshDetail();
   if (okMsg) toast(okMsg);
 }
@@ -248,7 +292,7 @@ function openReminders() {
   $('#remEvery').onchange = e => write([setting('promemoria.giorni', e.target.value)], 'Salvato').catch(() => {});
 }
 async function refresh(quiet) {
-  try { setData(await api.load()); S.loaded = true; S.offline = false; S.lastLoad = Date.now(); saveCache(); renderAll(); refreshDetail(); setTimeout(fillMissingCovers, 1500); }
+  try { await flushOutbox(); if (LS.get('lib.outbox', []).length) throw new Error('Sei offline: le modifiche sono salvate sul telefono'); setData(await api.load()); S.loaded = true; S.offline = false; S.lastLoad = Date.now(); saveCache(); renderAll(); refreshDetail(); setTimeout(fillMissingCovers, 1500); }
   catch (e) { console.warn(e); S.offline = true; S.loaded = true; renderAll(); if (!quiet) toast(e.message && !/fetch/i.test(e.message) ? e.message : 'Non riesco a raggiungere il foglio', 4200); }
 }
 
@@ -289,12 +333,12 @@ function renderAll() {
   if (v) { largeObs = new IntersectionObserver(([e]) => $('#bar').classList.toggle('scrolled', !e.isIntersecting), {rootMargin: `-${52 + (parseInt(getComputedStyle(document.documentElement).getPropertyValue('--top')) || 0)}px 0px 0px 0px`}); largeObs.observe(v); }
   if (S.tab !== 'libreria') { $('#index').hidden = true; document.body.classList.remove('has-index'); }
 }
-const notice = () => S.readOnly ? `<p class="warn">Stai sfogliando ${S.libName ? `«${esc(S.libName)}»` : 'una libreria'} in sola lettura. <a href="guida.html" target="_blank" rel="noopener">Fanne una tua</a></p>` : S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
-  : S.scriptVersion && S.scriptVersion < GEN_MIN ? `<p class="warn">${S.scriptVersion < SCRIPT_MIN ? 'La tua libreria va aggiornata: qualcosa potrebbe non funzionare.' : 'Ci sono novità: voto, note di lettura, promemoria dei prestiti.'} Bastano cinque minuti al computer, una volta, per chi ha creato il foglio. <a href="aggiorna.html" target="_blank" rel="noopener">Aggiorna la libreria</a></p>` : '';
+const notice = () => S.readOnly ? `<p class="warn">Stai sfogliando ${S.libName ? `«${esc(S.libName)}»` : 'una libreria'} in sola lettura. <a href="guida.html" target="_blank" rel="noopener">Fanne una tua</a></p>` : S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata. Letture, scaffali e voti che cambi restano sul telefono e partono dopo; per aggiungere e prestare serve la rete.</p>'
+  : S.scriptVersion && S.scriptVersion < GEN_MIN ? `<p class="warn">${S.scriptVersion < SCRIPT_MIN ? 'La tua libreria va aggiornata: qualcosa potrebbe non funzionare.' : 'Ci sono novità: Sto leggendo e Da leggere, voti e note, promemoria dei prestiti.'} Bastano cinque minuti al computer, una volta, per chi ha creato il foglio. <a href="aggiorna.html" target="_blank" rel="noopener">Aggiorna la libreria</a></p>` : '';
 
 /* libreria */
 function libList() {
-  let l = S.books;
+  let l = S.books.filter(S.scope === 'gone' ? gone : S.scope === 'borrowed' ? borrowed : owned);
   if (S.avail === 'home') l = l.filter(b => !S.loanOf.has(b.id)); else if (S.avail === 'lent') l = l.filter(b => S.loanOf.has(b.id));
   if (S.shelfF) l = l.filter(b => (b.shelf || '') === (S.shelfF === '—' ? '' : S.shelfF));
   if (S.langF) l = l.filter(b => (b.lang || '') === S.langF);
@@ -322,10 +366,10 @@ function renderLib() {
     $('#catBar').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; const c = b.dataset.f; S.catF = !c ? [] : S.catF.includes(c) ? S.catF.filter(x => x !== c) : [...S.catF, c]; renderLib(); };
     $('#shelfPd').onclick = e => popMenu(e.currentTarget, [{label: 'Tutti gli scaffali', on: !S.shelfF, fn: () => { S.shelfF = ''; renderLib(); }}, ...shelvesAll().map(s => ({label: `${s || 'Senza scaffale'} (${S.books.filter(b => (b.shelf || '') === s).length})`, on: S.shelfF === (s || '—'), fn: () => { S.shelfF = s || '—'; renderLib(); }}))]);
     $('#langPd').onclick = e => popMenu(e.currentTarget, [{label: 'Tutte le lingue', on: !S.langF, fn: () => { S.langF = ''; renderLib(); }}, ...[...new Set(S.books.map(b => b.lang).filter(Boolean))].sort().map(l => ({label: l, on: S.langF === l, fn: () => { S.langF = l; renderLib(); }}))]);
-    $('#sortBtn').onclick = e => popMenu(e.currentTarget, [{head: 'Ordina per'}, ...[['author', 'Autore'], ['title', 'Titolo'], ['recent', 'Aggiunti di recente']].map(([k, l]) => ({label: l, on: S.sort === k, fn: () => { S.sort = k; LS.set('lib.sort', k); renderLib(); }})), {head: 'Mostra'}, ...[['grid', 'Copertine'], ['list', 'Elenco']].map(([k, l]) => ({label: l, on: S.view === k, fn: () => { S.view = k; LS.set('lib.view', k); renderLib(); }}))]);
+    $('#sortBtn').onclick = e => popMenu(e.currentTarget, [{head: 'Ordina per'}, ...[['author', 'Autore'], ['title', 'Titolo'], ['recent', 'Aggiunti di recente']].map(([k, l]) => ({label: l, on: S.sort === k, fn: () => { S.sort = k; LS.set('lib.sort', k); renderLib(); }})), ...(S.books.some(b => !owned(b)) ? [{head: 'Quali libri'}, ...[['', 'La nostra libreria'], ['borrowed', 'Prestati a noi'], ['gone', 'Non più in casa']].map(([k, l]) => ({label: l, on: (S.scope || '') === k, fn: () => { S.scope = k; renderLib(); }}))] : []), {head: 'Mostra'}, ...[['grid', 'Copertine'], ['list', 'Elenco']].map(([k, l]) => ({label: l, on: S.view === k, fn: () => { S.view = k; LS.set('lib.view', k); renderLib(); }}))]);
   }
-  const n = S.books.length;
-  $('#libSub').textContent = !S.loaded ? 'Apro la libreria…' : `${plural(n, 'libro', 'libri')}${list.length !== n ? ` · ${list.length} mostrati` : ''}`;
+  const n = S.books.filter(S.scope === 'gone' ? gone : S.scope === 'borrowed' ? borrowed : owned).length;
+  $('#libSub').textContent = !S.loaded ? 'Apro la libreria…' : `${S.scope === 'gone' ? 'Non più in casa · ' : S.scope === 'borrowed' ? 'Prestati a noi · ' : ''}${plural(n, 'libro', 'libri')}${list.length !== n ? ` · ${list.length} mostrati` : ''}`;
   const bar = $('#catBar'), cats = categoriesAll(), x = bar.scrollLeft;
   const toggle = (f, label, on) => `<button type="button" class="pd${on ? ' on' : ''}" data-f="${esc(f)}" aria-pressed="${on}">${esc(label)}</button>`;
   bar.hidden = !cats.length;
@@ -395,10 +439,12 @@ function renderIo() {
   const strip = (title, items, cap) => items.length ? `<div class="shelf-h"><h2>${title}</h2></div><div class="strip">${items.map(x => cellHTML(x.b || x, cap ? cap(x) : undefined)).join('')}</div>` : '';
   v.innerHTML = `<h1 class="large">Io</h1><div class="hello">${avatar(S.me, 56)}<div><b style="font-size:20px">${hi}, ${esc(S.me)}</b><p>Tocca la tua iniziale in alto per cambiare persona.</p></div></div>${notice()}
     <div class="stats"><button type="button" class="stat" data-go="held"><b>${held.length}</b><span>Li hai tu</span></button><button type="button" class="stat" data-go="lent"><b>${lent.length}</b><span>Hai prestato</span></button><button type="button" class="stat" data-go="read"><b>${read.length}</b><span>Letti</span></button></div>
+    ${genOn() ? `<p class="sub">${plural(finishedThisYear(), 'libro finito', 'libri finiti')} nel ${today().slice(0, 4)}</p>${strip('Sto leggendo', myReading().map(r => S.byId.get(r['ID libro'])).filter(Boolean), x => `dal ${fmtDay(readingOf(x.id).Iniziato)}`)}${strip('Da leggere', myToRead().map(r => S.byId.get(r['ID libro'])).filter(Boolean), () => '')}${myToRead().length > 1 ? '<div class="btns"><button type="button" class="bt gray sm" id="reorder" style="flex:none">Cambia ordine</button></div>' : ''}` : ''}
     <div id="s-held">${strip('Li hai tu', held)}</div>
     <div id="s-lent">${strip('Hai prestato', lent.map(l => ({b: S.byId.get(l.bookId) || stubBook(l), l})).filter(x => x.b), x => `a ${x.l.borrowedBy}${daysLate(x.l) > 0 ? ' · in ritardo' : ` · dal ${fmtDay(x.l.date)}`}`)}</div>
     <div id="s-read">${strip('Letti da te', read, () => '')}</div>
-    ${!held.length && !lent.length && !read.length ? '<p class="empty">Qui compariranno i libri che hai in mano, quelli che hai prestato e quelli che hai letto. Apri un libro dalla Libreria per segnarlo.</p>' : ''}`;
+    ${!held.length && !lent.length && !read.length && !myReading().length && !myToRead().length ? '<p class="empty">Qui compariranno i libri che hai in mano, quelli che hai prestato e quelli che hai letto. Apri un libro dalla Libreria per segnarlo.</p>' : ''}`;
+  $('#reorder', v)?.addEventListener('click', openReorder);
   v.querySelectorAll('.stat').forEach(s => s.onclick = () => $('#s-' + s.dataset.go)?.scrollIntoView({behavior: RM.matches ? 'auto' : 'smooth', block: 'start'}));
 }
 const stubBook = l => prep({id: l.bookId || 'stub-' + l.id, title: l.title, author: '', readBy: [], copies: 1, stub: true});
@@ -441,7 +487,7 @@ function renderPrestiti() {
   $('#newLoan').onclick = openLoanPicker;
 }
 function openLoanPicker() {
-  const draw = q => { const t = fold(q).trim(); const l = S.books.filter(b => !S.loanOf.has(b.id) && (!t || b._hay.includes(t))).sort((a, b) => a._t.localeCompare(b._t)).slice(0, 60); $('#pickList').innerHTML = l.length ? `<div class="group">${l.map(b => rowHTML(b)).join('')}</div>` : '<p class="empty">Nessun libro disponibile.</p>'; };
+  const draw = q => { const t = fold(q).trim(); const l = S.books.filter(b => owned(b) && !digital(b) && !S.loanOf.has(b.id) && (!t || b._hay.includes(t))).sort((a, b) => a._t.localeCompare(b._t)).slice(0, 60); $('#pickList').innerHTML = l.length ? `<div class="group">${l.map(b => rowHTML(b)).join('')}</div>` : '<p class="empty">Nessun libro disponibile.</p>'; };
   openModal({title: 'Nuovo prestito', left: {label: 'Annulla', fn: closeModal}, body: `<div class="sf" style="margin-bottom:16px">${ICON.search}<input id="pickQ" type="search" placeholder="Cerca il libro da prestare" autocomplete="off"></div><div id="pickList"></div>`});
   draw(''); $('#pickQ').oninput = e => draw(e.target.value);
   $('#pickList').onclick = e => { const r = e.target.closest('[data-id]'); const b = r && S.byId.get(r.dataset.id); if (b) closeModal().then(() => openDetail(b, null, 'lend')); };
@@ -488,6 +534,7 @@ $('#moreBtn').onclick = e => popMenu(e.currentTarget, S.viewing ? [
   {label: 'Scaffali', fn: openShelves},
   {label: 'Categorie', fn: openCategories},
   {label: 'Promemoria prestiti', fn: openReminders},
+  {label: 'Importa da Goodreads', fn: openImport},
   {label: 'Copia l\'elenco (CSV)', fn: copyCsv},
   {label: 'Collegamento', fn: openConnection},
 ]);
@@ -558,7 +605,7 @@ function refreshDetail() {
   const b = S.byId.get(D.open.id);
   if (!b) { if (!D.open.b.stub) closeDetail(true); else renderInfo(); return; }
   if (b.cover !== D.open.b.cover && !D.anims.length) dSlot.innerHTML = cvHTML(b);
-  D.open.b = b; if (!['cats', 'readnotes', 'mail'].includes(D.mode)) renderInfo();
+  D.open.b = b; if (!['cats', 'readnotes', 'mail', 'more'].includes(D.mode)) renderInfo();
 }
 const setMode = m => { D.mode = m; if (D.open && !D.closing) renderInfo(); };
 $('#dClose').onclick = () => closeDetail();
@@ -592,14 +639,14 @@ function infoReadOnly(b, st) {
   return head + `<div class="group">${inforow('Scaffale', b.shelf)}${b.copies > 1 ? inforow('Copie', String(b.copies)) : ''}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Categorie', b.categories.join(', '))}${inforow('Argomenti', b.subjects)}${inforow('Voto', stars(+b.x.Voto))}${inforow('Note di lettura', b.x['Note di lettura'])}${b.lent ? inforow('Stato', 'In prestito') : ''}</div>`;
 }
 function infoHTML(b) {
-  const st = statusOf(b), l = st.l, mineRead = S.me && b.readBy.includes(S.me), ro = S.demo ? false : S.offline;
+  const st = statusOf(b), l = st.l, mineRead = S.me && b.readBy.includes(S.me), ro = false;
   if (S.readOnly) return infoReadOnly(b, st);
-  const head = `${b.stub ? '<span class="badge">Non è nel catalogo</span>' : ''}<h2 id="dTitle">${esc(b.title)}</h2>${b.subtitle ? `<p class="dsub">${esc(b.subtitle)}</p>` : ''}<p class="dau">${esc(b.author || 'Autore non indicato')}</p>
-    <div class="dbadges">${b.series ? `<span class="badge series">${esc(b.series)}${b.seriesNo ? ' · ' + esc(b.seriesNo) : ''}</span>` : ''}${b.lang ? `<span class="badge">${esc(b.lang)}</span>` : ''}</div>`;
-  const status = `<div class="status ${st.k}"><span class="dotc"></span><span><b>${esc(st.text)}</b>${l ? `<small>${esc(l.lentBy ? `da ${l.lentBy} · ` : '')}dal ${fmtDay(l.date, true)}${l.due ? ` · rientro ${fmtDay(l.due, true)}` : ''}${st.late > 0 ? ` · in ritardo di ${plural(st.late, 'giorno', 'giorni')}` : ''}${l.notes ? ` · ${esc(l.notes)}` : ''}</small>` : st.k === 'held' && b.shelf ? `<small>Il suo posto è ${esc(b.shelf)}</small>` : ''}</span></div>`;
+  const head = `${b.stub ? '<span class="badge">Non è nel catalogo</span>' : ''}<h2 id="dTitle">${esc(b.title)}</h2>${b.subtitle ? `<p class="dsub">${esc(b.subtitle)}</p>` : ''}<p class="dau">${b.author ? authorsOf(b).map(a => `<button type="button" class="alink" data-act="author" data-n="${esc(a)}">${esc(a)}</button>`).join(', ') : 'Autore non indicato'}</p>
+    <div class="dbadges">${b.series ? `<button type="button" class="badge series alink" data-act="series">${esc(b.series)}${b.seriesNo ? ' · ' + esc(b.seriesNo) : ''} ›</button>` : ''}${b.lang ? `<span class="badge">${esc(b.lang)}</span>` : ''}</div>`;
+  const status = `<div class="status ${st.k}"><span class="dotc"></span><span><b>${esc(st.text)}</b>${l ? `<small>${esc(l.lentBy ? `da ${l.lentBy} · ` : '')}dal ${fmtDay(l.date, true)}${l.due ? ` · rientro ${fmtDay(l.due, true)}` : ''}${st.late > 0 ? ` · in ritardo di ${plural(st.late, 'giorno', 'giorni')}` : ''}${l.notes ? ` · ${esc(l.notes)}` : ''}</small>` : st.k === 'held' && b.shelf && owned(b) ? `<small>Il suo posto è ${esc(b.shelf)}</small>` : ''}</span></div>`;
   if (D.mode === 'who') return head + `<p class="gh">Chi sei?</p>${chooserHTML()}<div class="group"><button type="button" class="row" data-act="back">Annulla</button></div>`;
   if (D.mode === 'lend') return head + status + `<p class="gh">Presta a qualcuno</p><form id="lendF"><div class="group form">
-      <label class="row"><span>A chi</span><input id="lendWho" name="who" autocomplete="off" placeholder="Nome" required></label>
+      <label class="row"><span>A chi</span><input id="lendWho" name="who" autocomplete="off" placeholder="Nome" list="borrowers" required></label><datalist id="borrowers">${[...new Set([...S.loans].reverse().map(l => l.borrowedBy).filter(Boolean))].map(n => `<option value="${esc(n)}">`).join('')}</datalist>
       <label class="row"><span>Rientro</span><input name="due" type="date" min="${today()}"></label>
       ${remindersOn() ? '<label class="row"><span>Email</span><input name="email" type="email" placeholder="Per il promemoria" autocomplete="off"></label>' : ''}
       <label class="row"><span>Note</span><input name="notes" autocomplete="off" placeholder="Facoltative"></label></div>
@@ -613,11 +660,12 @@ function infoHTML(b) {
   }
   if (D.mode === 'readnotes') return head + `<p class="gh">Note di lettura</p><form id="rnF"><div class="group form"><label class="row"><textarea name="t" rows="8" maxlength="5000" placeholder="Cosa ti è rimasto, le frasi da ricordare…">${esc(b.x['Note di lettura'] || '')}</textarea></label></div><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Salva</button></div></form>`;
   if (D.mode === 'mail' && l) return head + status + `<p class="gh">Promemoria via email</p><form id="mailF"><div class="group form"><label class="row"><span>Email</span><input name="email" type="email" value="${esc(l.x?.Email || emailOf(l.borrowedBy))}" placeholder="di ${esc(l.borrowedBy)}" autocomplete="off"></label></div><p class="foot">Lascia vuoto per non mandare niente.</p><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Salva</button></div></form>`;
+  if (D.mode === 'more') { const opt = (cur, list, none) => `<option value="">${none}</option>${list.map(f => `<option${f === cur ? ' selected' : ''}>${f}</option>`).join('')}`; return head + `<form id="moreF"><div class="group form"><label class="row"><span>Formato</span><select name="f">${opt(b.x.Formato, FORMATS, 'Di carta')}</select></label><label class="row"><span>È di</span><input name="p" value="${esc(borrowed(b))}" placeholder="Vuoto se è nostro" autocomplete="off"></label><label class="row"><span>Dato via</span><select name="g">${opt(gone(b), ['Regalato', 'Venduto', 'Perso'], 'No, è in casa')}</select></label></div><p class="foot">Per un libro solo digitale, lascialo anche senza scaffale.</p><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Salva</button></div></form>`; }
   if (D.mode === 'cats') return head + `<p class="gh">Categorie</p>${catPicker(b.categories)}<div class="btns"><button type="button" class="bt fill wide" data-act="back">Fine</button></div>`;
   const acts = [];
   if (!b.stub) {
     if (st.k === 'loan') acts.push(`<button type="button" class="row strong" data-act="return">Segna restituito</button>`, remindersOn() ? `<button type="button" class="row" data-act="mail">${l?.x?.Email ? 'Promemoria a ' + esc(l.x.Email) : 'Aggiungi l\'email per il promemoria'}</button>` : '');
-    else {
+    else if (owned(b) && !digital(b)) {
       if (st.k === 'held') acts.push(`<button type="button" class="row strong" data-act="putback">Rimetti a posto</button>`);
       if (!S.me || b.heldBy !== S.me) acts.push(`<button type="button" class="row" data-act="take">Lo prendo io</button>`);
       acts.push(`<button type="button" class="row" data-act="lend">Presta a qualcuno</button>`);
@@ -625,10 +673,12 @@ function infoHTML(b) {
     acts.push(`<button type="button" class="row" data-act="read">${mineRead ? 'Letto da te · togli' : 'Segna come letto'}</button>`);
   } else if (l) acts.push(`<button type="button" class="row strong" data-act="return">Segna restituito</button>`);
   const mine = b.stub || !genOn() ? '' : `<div class="group"><div class="row plain"><span>Voto</span><span class="stars">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-act="star" data-n="${n}" aria-label="${plural(n, 'stella', 'stelle')}" aria-pressed="${+b.x.Voto >= n}"${ro ? ' disabled' : ''}>★</button>`).join('')}</span></div>${b.x['Note di lettura'] ? `<div class="rnote">${esc(b.x['Note di lettura'])}</div>` : ''}${ro ? '' : `<button type="button" class="row" data-act="readnotes">${b.x['Note di lettura'] ? 'Modifica le note di lettura' : 'Scrivi una nota di lettura'}</button>`}</div>`;
+  const reading = readingOf(b.id), wanted = toReadRow(b.id);
+  const states = b.stub || !genOn() ? '' : `<div class="group"><button type="button" class="row" data-act="toread">${wanted ? 'Nella tua lista Da leggere · togli' : 'Aggiungi a Da leggere'}</button><button type="button" class="row" data-act="reading">${reading ? `Lo stai leggendo dal ${fmtDay(reading.Iniziato, true)} · smetti` : 'Sto leggendo'}</button><button type="button" class="row" data-act="more">Digitale, prestato a noi, non più in casa</button></div>`;
   const info = b.stub ? '' : `<div class="group">${inforow('Scaffale', b.shelf || 'Nessuno')}${catsOn() ? inforow('Categorie', b.categories.join(', ') || 'Nessuna') : ''}<div class="row plain"><span>Copie</span><span class="stepper"><button type="button" data-act="minus" aria-label="Una copia in meno"${b.copies <= 1 ? ' disabled' : ''}>−</button><button type="button" disabled style="font-size:16px;color:var(--label);width:40px">${b.copies}</button><button type="button" data-act="plus" aria-label="Una copia in più">+</button></span></div>
     ${inforow('Letto da', b.readBy.join(', '))}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Argomenti', b.subjects)}${inforow('Note', b.notes)}${inforow('Aggiunto', fmtDay(b.added, true))}</div>
     <div class="group"><button type="button" class="row" data-act="move">Cambia scaffale</button>${catsOn() && !ro ? '<button type="button" class="row" data-act="cats">Scegli le categorie</button>' : ''}<button type="button" class="row" data-act="copy">Aggiungi una copia in un altro scaffale</button><button type="button" class="row" data-act="edit">Modifica</button><button type="button" class="row red" data-act="del">Rimuovi dalla libreria</button></div>`;
-  return head + status + (ro ? '<p class="warn">Sei offline: le modifiche tornano disponibili quando il foglio risponde.</p>' : `<div class="group">${acts.join('')}</div>`) + mine + info;
+  return head + status + (ro ? '<p class="warn">Sei offline: le modifiche tornano disponibili quando il foglio risponde.</p>' : `<div class="group">${acts.join('')}</div>`) + states + mine + info;
 }
 function needMe(then) { if (S.me) return then(); D.after = then; setMode('who'); }
 function bindInfo() {
@@ -651,6 +701,8 @@ function bindInfo() {
   }
   const rn = $('#rnF', dInfo);
   if (rn) rn.onsubmit = async e => { e.preventDefault(); const t = rn.t.value.trim(); rn.querySelector('.fill').disabled = true; try { await write([{table: 'Libri', op: 'set', id: b.id, values: {'Note di lettura': t}}], 'Nota salvata'); D.mode = 'view'; refreshDetail(); } catch { rn.querySelector('.fill').disabled = false; } };
+  const mo = $('#moreF', dInfo);
+  if (mo) mo.onsubmit = async e => { e.preventDefault(); if (mo.g.value && S.loanOf.has(b.id)) return toast('È in prestito: segna prima la restituzione', 3600); try { await write([{table: 'Libri', op: 'set', id: b.id, values: {Formato: mo.f.value, 'Prestato a noi da': mo.p.value.trim(), 'Non più in casa': mo.g.value}}], 'Salvato'); D.mode = 'view'; refreshDetail(); } catch {} };
   const mf = $('#mailF', dInfo);
   if (mf) mf.onsubmit = async e => { e.preventDefault(); const l = S.loanOf.get(b.id); if (!l) return; try { await write([{table: 'Prestiti', op: 'set', id: l.id, values: {Email: mf.email.value.trim()}}], 'Salvato'); D.mode = 'view'; refreshDetail(); } catch {} };
   const ns = $('[data-newshelf]', dInfo);
@@ -662,9 +714,9 @@ async function chooseShelf(shelf) {
   D.mode = 'view'; D.pending = null;
   try {
     if (p.kind === 'return') await act('returnLoan', {loanId: l.id, shelf}, `Restituito · in ${shelf}`);
-    else if (p.kind === 'putback') await act('updateBook', {id: b.id, patch: {heldBy: '', shelf}}, `Rimesso in ${shelf}`);
+    else if (p.kind === 'putback') await change(b, {heldBy: '', shelf}, `Rimesso in ${shelf}`);
     else if (p.kind === 'copy') await act('addCopy', {id: b.id, shelf}, `Copia aggiunta in ${shelf}`);
-    else await act('updateBook', {id: b.id, patch: {shelf}}, `Spostato in ${shelf}`);
+    else await change(b, {shelf}, `Spostato in ${shelf}`);
   } catch {}
   refreshDetail();
 }
@@ -674,8 +726,13 @@ dInfo.addEventListener('click', async e => {
   if (a === 'back') { D.mode = 'view'; D.pending = null; return refreshDetail(); }
   if (a === 'cats') return setMode('cats');
   if (a === 'readnotes' || a === 'mail') return setMode(a);
-  if (a === 'star') return write([{table: 'Libri', op: 'set', id: b.id, values: {Voto: +b.x.Voto === +t.dataset.n ? '' : +t.dataset.n}}]).catch(() => {}); // ritoccare il voto lo toglie
-  if (a === 'take') return needMe(() => act('updateBook', {id: b.id, patch: {heldBy: S.me}}, 'Ce l\'hai tu').catch(() => {}));
+  if (a === 'star') { const old = +b.x.Voto || '', vote = v => write([{table: 'Libri', op: 'set', id: b.id, values: {Voto: v}}]); return vote(old === +t.dataset.n ? '' : +t.dataset.n).then(() => undoable('Voto salvato', () => vote(old))).catch(() => {}); } // ritoccare il voto lo toglie
+  if (a === 'take') return needMe(() => change(b, {heldBy: S.me}, 'Ce l\'hai tu'));
+  if (a === 'author') { const n = t.dataset.n; await closeDetail(true); return openAuthor(n); }
+  if (a === 'series') { await closeDetail(true); return openSeries(b.series); }
+  if (a === 'more') return setMode('more');
+  if (a === 'toread') return needMe(() => toggleToRead(b));
+  if (a === 'reading') return needMe(() => toggleReading(b));
   if (a === 'lend') return needMe(() => { setMode('lend'); setTimeout(() => $('#lendWho')?.focus(), 30); });
   if (a === 'putback') { D.pending = {kind: 'putback'}; return setMode(b.shelf ? 'confirm' : 'shelf'); }
   if (a === 'return') { D.pending = {kind: 'return'}; if (b.stub) return setMode('shelf'); return setMode(b.shelf ? 'confirm' : 'shelf'); }
@@ -683,8 +740,8 @@ dInfo.addEventListener('click', async e => {
   if (a === 'otherShelf') return setMode('shelf');
   if (a === 'move') { D.pending = {kind: 'move'}; return setMode('shelf'); }
   if (a === 'copy') { D.pending = {kind: 'copy'}; return setMode('shelf'); }
-  if (a === 'read') return needMe(() => act('setRead', {id: b.id, member: S.me, read: !b.readBy.includes(S.me)}, b.readBy.includes(S.me) ? 'Tolto dai letti' : 'Segnato come letto').catch(() => {}));
-  if (a === 'minus' || a === 'plus') return act('updateBook', {id: b.id, patch: {copies: Math.max(1, b.copies + (a === 'plus' ? 1 : -1))}}).catch(() => {});
+  if (a === 'read') return needMe(() => toggleRead(b));
+  if (a === 'minus' || a === 'plus') return change(b, {copies: Math.max(1, b.copies + (a === 'plus' ? 1 : -1))}, 'Copie aggiornate');
   if (a === 'edit') { await closeDetail(); return openEdit(b); }
   if (a === 'del') {
     if (!t.dataset.armed) { t.dataset.armed = 1; t.textContent = 'Tocca di nuovo per rimuovere'; t.classList.add('strong'); return; }
@@ -819,7 +876,7 @@ function openReview(base, how, dup) {
 function openEdit(b) {
   openModal({title: 'Modifica', left: {label: 'Annulla', fn: closeModal}, right: {label: 'Salva', strong: true, fn: () => $('#edF').requestSubmit()}, body: `<form id="edF">${formHTML(b, true)}<button class="bt fill wide">Salva le modifiche</button></form>`});
   const f = $('#edF'); bindShelfSelect(f); bindCats(f); liveCover(f, b);
-  f.onsubmit = async e => { e.preventDefault(); const v = readForm(f); if (!v.title) return f.title.focus(); if (v.shelf === '__new') v.shelf = b.shelf; try { await act('updateBook', {id: b.id, patch: v}, 'Modifiche salvate'); closeModal(); } catch {} };
+  f.onsubmit = async e => { e.preventDefault(); const v = readForm(f); if (!v.title) return f.title.focus(); if (v.shelf === '__new') v.shelf = b.shelf; if (await change(S.byId.get(b.id) || b, v, 'Modifiche salvate')) closeModal(); };
 }
 
 /* dettatura (Web Speech API) */
@@ -893,10 +950,10 @@ function beep(ok) {
   } catch {}
   try { navigator.vibrate?.(ok ? 40 : [30, 60, 30]); } catch {}
 }
-function scanShelfLabel() { $('#scanShelfName').textContent = SC.wish ? 'Desideri' : S.addShelf || 'Nessuno scaffale'; }
+function scanShelfLabel() { $('#scanShelfName').textContent = SC.check ? `Controllo: ${SC.check.shelf}` : SC.wish ? 'Desideri' : S.addShelf || 'Nessuno scaffale'; }
 const addedTo = () => [S.addShelf && `in ${S.addShelf}`, addCats().join(', ')].filter(Boolean).join(' · ');
 async function openScanner(wish) {
-  SC.wish = !!wish; $('#scanShelf').disabled = SC.wish;
+  SC.wish = !!wish; $('#scanShelf').disabled = SC.wish || !!SC.check;
   try { SC.audio ||= new (window.AudioContext || window.webkitAudioContext)(); SC.audio.resume?.(); } catch {}
   scanEl.hidden = false; lock(); scanShelfLabel(); $('#scanLog').innerHTML = ''; $('#scanErr').hidden = true; $('#dupCard').hidden = true; SC.paused = false; SC.on = true;
   if (!navigator.mediaDevices?.getUserMedia) return scanError('Questo browser non può usare la fotocamera: usa «Foto» o scrivi l\'ISBN.');
@@ -913,7 +970,7 @@ async function openScanner(wish) {
 }
 function scanError(m) { const e = $('#scanErr'); e.textContent = m; e.hidden = false; $('#scanHint').hidden = true; }
 function stopStream() { SC.stream?.getTracks().forEach(t => t.stop()); SC.stream = null; video.srcObject = null; }
-function closeScanner() { SC.on = false; stopStream(); scanEl.hidden = true; $('#scanHint').hidden = false; unlock(); renderAll(); }
+function closeScanner() { SC.on = false; stopStream(); scanEl.hidden = true; $('#scanHint').hidden = false; unlock(); renderAll(); const c = SC.check; SC.check = null; if (c) openCheckReport(c); }
 $('#scanClose').onclick = closeScanner;
 $('#scanShelf').onclick = e => popMenu(e.currentTarget, [...shelvesAll().filter(Boolean).map(s => ({label: s, on: S.addShelf === s, fn: () => { S.addShelf = s; LS.set('lib.addShelf', s); scanShelfLabel(); }})), {label: 'Nessuno scaffale', on: !S.addShelf, fn: () => { S.addShelf = ''; LS.set('lib.addShelf', ''); scanShelfLabel(); }}]);
 $('#scanPhoto').onclick = () => $('#scanFile').click();
@@ -952,6 +1009,7 @@ async function onScan(isbn) {
   SC.last = isbn; SC.lastAt = Date.now();
   $('#frame').classList.add('hit'); setTimeout(() => $('#frame').classList.remove('hit'), 350);
   if (SC.wish) return onWishScan(isbn);
+  if (SC.check) return onCheckScan(isbn);
   const local = S.books.filter(b => b.isbn === isbn);
   if (local.length) { beep(true); return showDup(isbn, local); }
   beep(true);
@@ -1043,14 +1101,14 @@ function openWishAdd() {
   openModal({title: 'Aggiungi ai desideri', left: {label: 'Chiudi', fn: closeModal}, body: `
     <div class="hero drop" id="addDrop">${ICON.barcode}<b>Scansiona il codice a barre</b><span>In libreria o da un amico: ogni libro inquadrato finisce nei desideri, con il link per comprarlo.</span></div>
     <div class="btns"><button type="button" class="bt fill" id="goScan">${ICON.cam}Scansiona</button><button type="button" class="bt gray" id="goPhoto">${ICON.photo}Da una foto</button></div>
-    <p class="gh">Oppure scrivi o detta l'ISBN</p>
-    <form class="group isbn" id="isbnF"><input id="isbnIn" autocomplete="off" placeholder="978 88 …" aria-label="ISBN"><button type="button" class="mic" id="micBtn" aria-label="Detta l'ISBN" aria-pressed="false"${SR ? '' : ' hidden'}>${ICON.mic}</button><button class="tb strong">Cerca</button></form>
+    <p class="gh">Oppure scrivi o detta l'ISBN, o incolla un link di Amazon</p>
+    <form class="group isbn" id="isbnF"><input id="isbnIn" autocomplete="off" placeholder="978 88 … o link" aria-label="ISBN o link"><button type="button" class="mic" id="micBtn" aria-label="Detta l'ISBN" aria-pressed="false"${SR ? '' : ' hidden'}>${ICON.mic}</button><button class="tb strong">Cerca</button></form>
     <p class="heard" id="heard" hidden></p><p class="ferr" id="isbnErr" hidden></p>
     <div class="group"><button type="button" class="row" id="goManual">Senza ISBN: titolo e autore</button></div>`});
   $('#goScan').onclick = () => closeModal().then(() => openScanner(true));
   $('#goPhoto').onclick = () => $('#photoIn').click();
   $('#goManual').onclick = () => openWishReview({isbn: ''}, null);
-  $('#isbnF').onsubmit = e => { e.preventDefault(); const raw = $('#isbnIn').value, n = normIsbn(raw) || normIsbn(spokenDigits(raw)); if (!n) return isbnErr('Non sembra un ISBN valido: controlla le 13 (o 10) cifre.'); findWishIsbn(n); };
+  $('#isbnF').onsubmit = e => { e.preventDefault(); const raw = $('#isbnIn').value; if (/(amazon\.|amzn\.|a\.co\/)/i.test(raw)) return fromAmazon(raw); const n = normIsbn(raw) || normIsbn(spokenDigits(raw)); if (!n) return isbnErr('Non sembra un ISBN valido: controlla le 13 (o 10) cifre.'); findWishIsbn(n); };
   $('#micBtn').onclick = toggleDictation;
   dropZone($('#addDrop'), f => photoToIsbn(f));
 }
@@ -1135,12 +1193,12 @@ async function openShare() {
 
 /* ---------- scaffali, collegamento, CSV ---------- */
 function openShelves() {
-  const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Gli scaffali di casa: ogni libro ne ha uno.</p><div class="group">${shelvesAll().filter(Boolean).map(s => { const n = S.books.filter(b => b.shelf === s).length; return `<div class="row plain"><span>${esc(s)}</span><span class="rv">${plural(n, 'libro', 'libri')}</span>${!n && S.shelves.includes(s) ? `<button type="button" class="tb red" data-rm="${esc(s)}">Rimuovi</button>` : ''}</div>`; }).join('')}
+  const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Gli scaffali di casa: ogni libro ne ha uno.</p><div class="group">${shelvesAll().filter(Boolean).map(s => { const n = S.books.filter(b => b.shelf === s).length; return `<div class="row plain"><span>${esc(s)}</span><span class="rv">${plural(n, 'libro', 'libri')}</span>${n ? `<button type="button" class="tb" data-check="${esc(s)}">Controlla</button>` : ''}${!n && S.shelves.includes(s) ? `<button type="button" class="tb red" data-rm="${esc(s)}">Rimuovi</button>` : ''}</div>`; }).join('')}
     <form class="row" id="shF"><input name="n" placeholder="Nuovo scaffale (es. Libreria bianca - studio)" autocomplete="off" style="flex:1;border:0;background:none;outline:none;min-height:46px;font-size:17px"><button class="tb strong">Aggiungi</button></form></div>`});
   openModal({title: 'Scaffali', left: {label: 'Fine', fn: closeModal, strong: true}});
   draw();
   $('#mBody').onsubmit = async e => { if (e.target.id !== 'shF') return; e.preventDefault(); const n = e.target.n.value.trim(); if (!n) return; await act('addShelf', {name: n}, `${n} aggiunto`).catch(() => {}); draw(); };
-  $('#mBody').onclick = async e => { const r = e.target.closest('[data-rm]'); if (!r) return; await act('removeShelf', {name: r.dataset.rm}).catch(() => {}); draw(); };
+  $('#mBody').onclick = async e => { const c = e.target.closest('[data-check]'); if (c) return closeModal().then(() => startCheck(c.dataset.check)); const r = e.target.closest('[data-rm]'); if (!r) return; await act('removeShelf', {name: r.dataset.rm}).catch(() => {}); draw(); };
 }
 function openCategories() {
   if (!catsOn()) return toast('Per le categorie va aggiornata la libreria', 3600);
@@ -1205,9 +1263,168 @@ async function copyCsv() {
 /* ---------- toast ---------- */
 let tt;
 function toast(m, ms = 2600) {
-  const t = $('#toast'); t.textContent = m; clearTimeout(tt);
+  const t = $('#toast'); t.textContent = m; t.classList.remove('undo'); clearTimeout(tt);
   if (t.hidden) { t.hidden = false; if (!RM.matches) t.animate([{transform: 'translateY(-16px)', opacity: 0}, {transform: 'none', opacity: 1}], {duration: SPRING.duration, easing: SPRING.easing}); }
   tt = setTimeout(async () => { if (!RM.matches) await t.animate([{transform: 'none', opacity: 1}, {transform: 'translateY(-16px)', opacity: 0}], {duration: 260, easing: EXIT}).finished.catch(() => {}); t.hidden = true; }, ms);
+}
+
+/* ---------- Annulla ---------- */
+function undoable(msg, undo) {
+  toast(msg, 6000);
+  const t = $('#toast'), btn = document.createElement('button');
+  btn.type = 'button'; btn.textContent = 'Annulla'; t.classList.add('undo'); t.append(btn);
+  btn.onclick = () => { btn.disabled = true; Promise.resolve(undo()).then(() => toast('Annullato')).catch(() => {}); };
+}
+// una modifica a un libro che si può disfare
+async function change(b, patch, msg) {
+  const before = Object.fromEntries(Object.keys(patch).map(k => [k, Array.isArray(b[k]) ? [...b[k]] : b[k] ?? '']));
+  const queued = LS.get('lib.outbox', []).length;
+  try { await act('updateBook', {id: b.id, patch}); } catch { return false; }
+  undoable(LS.get('lib.outbox', []).length > queued ? 'Salvato sul telefono' : msg, () => act('updateBook', {id: b.id, patch: before}));
+  return true;
+}
+
+/* ---------- letture ---------- */
+const newRowId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const rowsOf = name => (S.tables?.[name] || []).filter(r => r.Persona === S.me);
+const myReading = () => rowsOf('Letture').filter(r => r.Iniziato && !r.Finito);
+const readingOf = id => myReading().find(r => r['ID libro'] === id);
+const myToRead = () => rowsOf('DaLeggere').sort((a, b) => +a.Ordine - +b.Ordine);
+const toReadRow = id => myToRead().find(r => r['ID libro'] === id);
+const finishedThisYear = () => rowsOf('Letture').filter(r => (r.Finito || '').startsWith(today().slice(0, 4))).length;
+const addRow = (table, values, id) => ({table, op: 'add', id: id || newRowId(table[0]), values});
+const delRow = (table, id) => ({table, op: 'del', id, values: {}});
+const rowValues = ({ID, ...v}) => v;
+async function step(ops, back, msg) { try { await write(ops); undoable(msg, () => write(back)); } catch {} }
+function toggleToRead(b) {
+  const r = toReadRow(b.id);
+  if (r) return step([delRow('DaLeggere', r.ID)], [addRow('DaLeggere', rowValues(r), r.ID)], 'Tolto da Da leggere');
+  const id = newRowId('D'), last = Math.max(0, ...myToRead().map(x => +x.Ordine || 0));
+  return step([addRow('DaLeggere', {'ID libro': b.id, Persona: S.me, Ordine: last + 1}, id)], [delRow('DaLeggere', id)], 'In Da leggere');
+}
+function toggleReading(b) {
+  const r = readingOf(b.id);
+  if (r) return step([delRow('Letture', r.ID)], [addRow('Letture', rowValues(r), r.ID)], 'Lettura interrotta');
+  const id = newRowId('R'), want = toReadRow(b.id), ops = [addRow('Letture', {'ID libro': b.id, Persona: S.me, Iniziato: today(), Finito: ''}, id)], back = [delRow('Letture', id)];
+  if (want) { ops.push(delRow('DaLeggere', want.ID)); back.push(addRow('DaLeggere', rowValues(want), want.ID)); }
+  return step(ops, back, 'Buona lettura');
+}
+async function toggleRead(b) {
+  const read = !b.readBy.includes(S.me), ops = [], back = [];
+  if (genOn()) {
+    const open = readingOf(b.id), want = toReadRow(b.id);
+    if (read) {
+      if (open) { ops.push({table: 'Letture', op: 'set', id: open.ID, values: {Finito: today()}}); back.push({table: 'Letture', op: 'set', id: open.ID, values: {Finito: ''}}); }
+      else { const id = newRowId('R'); ops.push(addRow('Letture', {'ID libro': b.id, Persona: S.me, Iniziato: '', Finito: today()}, id)); back.push(delRow('Letture', id)); }
+      if (want) { ops.push(delRow('DaLeggere', want.ID)); back.push(addRow('DaLeggere', rowValues(want), want.ID)); }
+    } else for (const r of rowsOf('Letture').filter(r => r['ID libro'] === b.id && r.Finito)) { ops.push(delRow('Letture', r.ID)); back.push(addRow('Letture', rowValues(r), r.ID)); }
+  }
+  const set = v => act('setRead', {id: b.id, member: S.me, read: v});
+  try { await set(read); if (ops.length) await write(ops); } catch { return; }
+  undoable(read ? 'Segnato come letto' : 'Tolto dai letti', async () => { await set(!read); if (back.length) await write(back); });
+}
+function openReorder() {
+  const draw = () => setModal({body: `<div class="group">${myToRead().map((r, i) => `<div class="row plain"><span>${esc(S.byId.get(r['ID libro'])?.title || 'Libro rimosso')}</span>${i ? `<button type="button" class="tb" data-up="${i}">Su</button>` : ''}</div>`).join('')}</div>`});
+  openModal({title: 'Da leggere', left: {label: 'Fine', fn: closeModal, strong: true}}); draw();
+  $('#mBody').onclick = async e => {
+    const u = e.target.closest('[data-up]'); if (!u) return; u.disabled = true;
+    const list = myToRead(), i = +u.dataset.up; [list[i - 1], list[i]] = [list[i], list[i - 1]];
+    try { await write(list.map((r, n) => ({table: 'DaLeggere', op: 'set', id: r.ID, values: {Ordine: n + 1}}))); } catch {} draw();
+  };
+}
+
+/* ---------- autori e serie ---------- */
+const authorsOf = b => String(b.author || '').split(/\s*[,;]\s*/).filter(Boolean);
+function openBookList(title, books, note) {
+  openModal({title, left: {label: 'Chiudi', fn: closeModal}, body: `${note ? `<p class="sub" style="margin:0 4px 14px">${esc(note)}</p>` : ''}<div class="group">${books.map(b => rowHTML(b)).join('')}</div>`});
+  $('#mBody').onclick = e => { const r = e.target.closest('[data-id]'), b = r && S.byId.get(r.dataset.id); if (b) closeModal().then(() => openDetail(b, null)); };
+}
+function openAuthor(name) {
+  const l = S.books.filter(b => authorsOf(b).some(a => fold(a) === fold(name))).sort((a, b) => a._t.localeCompare(b._t));
+  openBookList(name, l, `${plural(l.filter(owned).length, 'libro', 'libri')} in casa`);
+}
+function openSeries(name) {
+  const l = S.books.filter(b => fold(b.series) === fold(name)).sort((a, b) => (+a.seriesNo || 1e9) - (+b.seriesNo || 1e9));
+  const have = new Set(l.filter(owned).map(b => +b.seriesNo).filter(n => n > 0 && n < 500)), missing = [];
+  for (let i = 1; i < Math.max(0, ...have); i++) if (!have.has(i)) missing.push(i);
+  openBookList(name, l, missing.length ? `Mancano i volumi: ${missing.join(', ')}` : '');
+}
+
+/* ---------- controllo di uno scaffale ---------- */
+function startCheck(shelf) { SC.check = {shelf, seen: new Set()}; openScanner(); }
+function onCheckScan(isbn) {
+  const c = SC.check, list = S.books.filter(b => b.isbn === isbn && owned(b));
+  if (c.seen.has(isbn)) return;
+  c.seen.add(isbn);
+  const here = list.find(b => b.shelf === c.shelf), b = here || list[0];
+  beep(!!here);
+  logScan(!b ? {k: 'nf', title: isbn, sub: 'Non è in libreria'} : {k: here ? 'ok' : 'dup', b, title: b.title, sub: here ? 'Al suo posto' : `Sarebbe in: ${b.shelf || 'nessuno scaffale'}`});
+}
+function openCheckReport(c) {
+  const mine = S.books.filter(owned), here = mine.filter(b => b.shelf === c.shelf);
+  const missing = here.filter(b => b.isbn && !c.seen.has(b.isbn) && !S.loanOf.has(b.id) && !b.heldBy);
+  const elsewhere = [...c.seen].filter(i => !here.some(b => b.isbn === i)).map(i => mine.find(b => b.isbn === i)).filter(Boolean);
+  const unknown = [...c.seen].filter(i => !mine.some(b => b.isbn === i)), blind = here.filter(b => !b.isbn);
+  const group = (title, books) => books.length ? `<p class="gh">${title}</p><div class="group">${books.map(b => rowHTML(b)).join('')}</div>` : '';
+  openModal({title: c.shelf, left: {label: 'Fine', fn: closeModal, strong: true}, body: `${!missing.length && !elsewhere.length && !unknown.length ? '<p class="warn">Tutto al suo posto.</p>' : ''}
+    ${group('Mancano all\'appello', missing)}${group('Trovati qui ma di un altro scaffale', elsewhere)}${elsewhere.length ? '<div class="btns"><button type="button" class="bt fill wide" id="moveAll">Spostali tutti qui</button></div>' : ''}
+    ${unknown.length ? `<p class="gh">Non sono in libreria</p><div class="group">${unknown.map(i => `<div class="row plain"><span>${esc(i)}</span></div>`).join('')}</div>` : ''}${group('Senza codice: guardali a occhio', blind)}`});
+  $('#mBody').onclick = e => { const r = e.target.closest('[data-id]'), b = r && S.byId.get(r.dataset.id); if (b) closeModal().then(() => openDetail(b, null)); };
+  $('#moveAll')?.addEventListener('click', async e => { e.target.disabled = true; for (const b of elsewhere) await act('updateBook', {id: b.id, patch: {shelf: c.shelf}}).catch(() => {}); toast('Spostati'); closeModal(); });
+}
+
+/* ---------- link di Amazon ---------- */
+async function fromAmazon(text) {
+  let url = (text.match(/https?:\/\/\S+/) || [''])[0].replace(/^http:/, 'https:').split('?')[0];
+  try { if (/\/\/(amzn\.eu|amzn\.to|a\.co)\//.test(url)) url = (await api.call('resolveLink', {url})).url || ''; } catch { return isbnErr('Questo link corto non lo so aprire: incolla l\'indirizzo completo della pagina o l\'ISBN.'); }
+  const asin = (url.match(/\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})/i) || [])[1];
+  if (!asin) return isbnErr('In questo link non trovo un libro.');
+  const n = normIsbn(asin);
+  if (n) return findWishIsbn(n);
+  openWishReview({isbn: '', notes: url.split('?')[0]}, 'notfound');
+}
+
+/* ---------- importazione da Goodreads ---------- */
+function parseCsv(text) {
+  const rows = [[]]; let cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+    else if (c === '"') q = true;
+    else if (c === ',') { rows.at(-1).push(cell); cell = ''; }
+    else if (c === '\n') { rows.at(-1).push(cell.replace(/\r$/, '')); rows.push([]); cell = ''; }
+    else cell += c;
+  }
+  rows.at(-1).push(cell);
+  const [head, ...rest] = rows;
+  return rest.filter(r => r.length > 1).map(r => Object.fromEntries(head.map((h, i) => [h.trim(), r[i] || ''])));
+}
+function importPlan(rows) {
+  const ops = [], found = new Set(); let order = Math.max(0, ...myToRead().map(x => +x.Ordine || 0));
+  for (const r of rows) {
+    const isbn = normIsbn(r.ISBN13) || normIsbn(r.ISBN), title = titleKey(String(r.Title || '').replace(/\s*\(.*\)$/, '')), who = fold(surname(r.Author));
+    const b = S.books.find(x => isbn && x.isbn === isbn) || S.books.find(x => x._t === title && (!who || fold(x.author).includes(who)));
+    if (!b || found.has(b.id)) continue;
+    found.add(b.id);
+    const shelf = r['Exclusive Shelf'], done = (r['Date Read'] || '').replace(/\//g, '-');
+    if (shelf === 'read') {
+      if (!b.readBy.includes(S.me)) ops.push({table: 'Libri', op: 'set', id: b.id, values: {'Letto da': [...b.readBy, S.me].join(', ')}});
+      if (done && !rowsOf('Letture').some(x => x['ID libro'] === b.id && x.Finito === done)) ops.push(addRow('Letture', {'ID libro': b.id, Persona: S.me, Iniziato: '', Finito: done}));
+    } else if (shelf === 'to-read' && !toReadRow(b.id)) ops.push(addRow('DaLeggere', {'ID libro': b.id, Persona: S.me, Ordine: ++order}));
+    else if (shelf === 'currently-reading' && !readingOf(b.id)) ops.push(addRow('Letture', {'ID libro': b.id, Persona: S.me, Iniziato: today(), Finito: ''}));
+  }
+  return {ops, found: found.size, total: rows.length};
+}
+function openImport() {
+  if (!genOn()) return toast('Prima va aggiornata la libreria', 3600);
+  if (!S.me) return openChooser(openImport);
+  openModal({title: 'Importa da Goodreads', left: {label: 'Chiudi', fn: closeModal}, body: `<p class="sub" style="margin:0 4px 14px">Su Goodreads, dal computer: My Books → Import and export → Export Library. Scegli qui il file: segno come letti, Da leggere o in lettura i libri che hai in casa, a nome di ${esc(S.me)}.</p><div class="group"><label class="row"><span>File CSV</span><input type="file" id="csvIn" accept=".csv,text/csv"></label></div><div id="impOut"></div>`});
+  $('#csvIn').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const plan = importPlan(parseCsv(await f.text()));
+    $('#impOut').innerHTML = `<p class="warn">${plan.found} dei ${plan.total} libri del file sono in libreria.</p>${plan.ops.length ? '<div class="btns"><button type="button" class="bt fill wide" id="impGo">Importa</button></div>' : '<p class="foot">Non c\'è niente di nuovo da segnare.</p>'}`;
+    $('#impGo')?.addEventListener('click', async ev => { ev.target.disabled = true; try { await write(plan.ops, 'Importato'); closeModal(); } catch { ev.target.disabled = false; } });
+  };
 }
 
 /* ---------- tastiera ---------- */
@@ -1239,7 +1456,7 @@ const demo = (() => {
     lookup: async isbn => { await sleep(500); return LOOK[isbn] ? {...LOOK[isbn], isbn} : null; },
     call: async (a, p) => {
       await sleep(250);
-      if (a === 'write') { for (const o of p.ops) { const row = (o.table === 'Libri' ? db.books : o.table === 'Prestiti' ? db.loans : []).find(r => r.id === o.id); if (row) row.x = {...row.x, ...o.values}; else if (o.table === 'Impostazioni') (db.settings ||= {})[o.id] = o.values.Valore; } return {ok: true}; }
+      if (a === 'write') { for (const o of p.ops) { const row = (o.table === 'Libri' ? db.books : o.table === 'Prestiti' ? db.loans : []).find(r => r.id === o.id); if (row) { row.x = {...row.x, ...o.values}; if ('Letto da' in o.values) row.readBy = o.values['Letto da'].split(', '); } else if (o.table === 'Impostazioni') (db.settings ||= {})[o.id] = o.values.Valore; else if (!['Libri', 'Prestiti'].includes(o.table)) { const l = (db.tables ||= {})[o.table] ||= [], i = l.findIndex(r => r.ID === o.id); if (o.op === 'del') { if (i >= 0) l.splice(i, 1); } else if (i >= 0) Object.assign(l[i], o.values); else l.push({ID: o.id, ...o.values}); } } return {ok: true}; }
       if (a === 'addBook') { const f = p.book; const same = f.isbn && db.books.find(b => b.isbn === f.isbn && b.shelf === (f.shelf || '')); if (same) { same.copies++; return {book: clone(same), bumped: true}; } const b = {copies: 1, readBy: [], heldBy: '', categories: [], ...f, id: id('d'), added: today()}; db.books.push(b); return {book: clone(b)}; }
       if (a === 'scanIsbn') { const ex = db.books.filter(b => b.isbn === p.isbn); if (ex.length) return {status: 'duplicate', books: clone(ex)}; const m = LOOK[p.isbn]; if (!m) return {status: 'notfound', isbn: p.isbn}; const b = {copies: 1, readBy: [], heldBy: '', subtitle: '', subjects: '', series: '', seriesNo: '', notes: '', ...m, categories: [...(p.categories || [])], isbn: p.isbn, shelf: p.shelf, id: id('d'), added: today()}; db.books.push(b); return {status: 'added', book: clone(b)}; }
       if (a === 'addCopy') { const s = find(p.id), same = db.books.find(b => b.shelf === p.shelf && (s.isbn ? b.isbn === s.isbn : b.id === s.id)); if (same) { same.copies++; return {book: clone(same)}; } const b = {...clone(s), id: id('d'), shelf: p.shelf, copies: 1, heldBy: '', readBy: [], added: today()}; db.books.push(b); return {book: clone(b)}; }
