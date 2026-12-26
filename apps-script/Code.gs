@@ -12,27 +12,30 @@
  *   Prestiti  un prestito per riga; "Restituito" vuoto = prestito in corso
  *   Persone   le persone di casa
  *   Scaffali  gli scaffali / le librerie di casa
+ *   Categorie le categorie dei libri (classici, avventura…), modificabili dall'app
  * Le colonne si riconoscono dal nome, quindi si possono riordinare a mano.
  */
 
 const APP_URL = 'https://filmauri.github.io/libreria/';
-const VERSION = 7; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
+const VERSION = 8; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
 
 const SPEC = {
   books: {name: 'Libri', cols: [
     ['id', 'ID'], ['isbn', 'ISBN'], ['title', 'Titolo'], ['subtitle', 'Sottotitolo'], ['author', 'Autore'],
     ['publisher', 'Editore'], ['year', 'Anno'], ['pages', 'Pagine'], ['lang', 'Lingua'], ['subjects', 'Argomenti'],
     ['series', 'Serie'], ['seriesNo', 'N. serie'], ['shelf', 'Scaffale'], ['copies', 'Copie'], ['heldBy', "Ce l'ha"],
-    ['readBy', 'Letto da'], ['notes', 'Note'], ['cover', 'Copertina'], ['added', 'Aggiunto']]},
+    ['readBy', 'Letto da'], ['notes', 'Note'], ['cover', 'Copertina'], ['added', 'Aggiunto'], ['categories', 'Categorie']]},
   loans: {name: 'Prestiti', cols: [
     ['id', 'ID'], ['bookId', 'ID libro'], ['title', 'Titolo'], ['lentBy', 'Prestato da'], ['borrowedBy', 'A chi'],
     ['date', 'Data'], ['due', 'Restituzione prevista'], ['returned', 'Restituito'], ['notes', 'Note']]},
   members: {name: 'Persone', cols: [['name', 'Nome']]},
   shelves: {name: 'Scaffali', cols: [['name', 'Nome']]},
+  categories: {name: 'Categorie', cols: [['name', 'Nome']]},
   wishes: {name: 'Desideri', cols: [
     ['id', 'ID'], ['isbn', 'ISBN'], ['title', 'Titolo'], ['author', 'Autore'], ['publisher', 'Editore'], ['year', 'Anno'],
     ['cover', 'Copertina'], ['wantedBy', 'Chi lo vuole'], ['notes', 'Note'], ['added', 'Aggiunto']]},
 };
+const DEFAULT_CATEGORIES = ['Classici', 'Romanzi', 'Avventura', 'Gialli', 'Fantascienza', 'Poesia', 'Saggistica'];
 const TEXT_COLS = ['ID', 'ISBN', 'ID libro', 'Data', 'Restituzione prevista', 'Restituito', 'Aggiunto', 'N. serie', 'Anno'];
 
 /* ---------------- menu e preparazione ---------------- */
@@ -111,7 +114,8 @@ function saveWebAppUrl(url) {
 
 function ensureSheet_(ss, spec) {
   let sh = ss.getSheetByName(spec.name);
-  if (!sh) sh = ss.insertSheet(spec.name);
+  const created = !sh;
+  if (created) sh = ss.insertSheet(spec.name);
   const lastCol = Math.max(1, sh.getLastColumn());
   const header = sh.getLastRow() ? sh.getRange(1, 1, 1, lastCol).getValues()[0].map(String) : [];
   const have = header.map(norm_);
@@ -126,6 +130,8 @@ function ensureSheet_(ss, spec) {
     const c = spec.cols.filter(function (x) { return x[1] === label; })[0];
     if (c && map[c[0]] !== undefined) sh.getRange(2, map[c[0]] + 1, Math.max(1, sh.getMaxRows() - 1), 1).setNumberFormat('@');
   });
+  // le categorie di partenza si scrivono solo quando il foglio nasce: chi le toglie non se le ritrova
+  if (created && spec === SPEC.categories) DEFAULT_CATEGORIES.forEach(function (n) { sh.appendRow([n]); });
   return sh;
 }
 
@@ -189,13 +195,14 @@ function readPublic_() {
     books: table_(ss, SPEC.books, true).rows.map(function (r) {
       const b = toBook_(r.obj);
       return {id: b.id, isbn: b.isbn, title: b.title, subtitle: b.subtitle, author: b.author, publisher: b.publisher, year: b.year, pages: b.pages,
-        lang: b.lang, subjects: b.subjects, series: b.series, seriesNo: b.seriesNo, shelf: b.shelf, copies: b.copies, cover: b.cover, added: b.added};
+        lang: b.lang, subjects: b.subjects, series: b.series, seriesNo: b.seriesNo, shelf: b.shelf, copies: b.copies, cover: b.cover, added: b.added, categories: b.categories};
     }),
     wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) {
       const w = toWish_(r.obj);
       return {id: w.id, isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, wantedBy: w.wantedBy, added: w.added};
     }),
     loans: [], members: [],
+    categories: table_(ss, SPEC.categories).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     version: VERSION,
   };
@@ -216,6 +223,9 @@ function json_(obj) {
 
 function dispatch_(b) {
   const ss = book_();
+  // un foglio preparato prima delle categorie non ha ancora la colonna: la aggiungo alla prima modifica
+  const libri = ss.getSheetByName(SPEC.books.name);
+  if (!libri || colMap_(libri, SPEC.books).categories === undefined) ensureSheet_(ss, SPEC.books);
   switch (b.action) {
     case 'addBook': return addBook_(ss, b);
     case 'scanIsbn': return scanIsbn_(ss, b);
@@ -229,6 +239,9 @@ function dispatch_(b) {
     case 'removeMember': return {members: removeName_(ss, SPEC.members, b.name)};
     case 'addShelf': return {shelves: addName_(ss, SPEC.shelves, b.name)};
     case 'removeShelf': return {shelves: removeName_(ss, SPEC.shelves, b.name)};
+    case 'addCategory': return {categories: addName_(ss, SPEC.categories, catName_(b.name))};
+    case 'renameCategory': return changeCategory_(ss, str_(b.name), catName_(b.to));
+    case 'removeCategory': return changeCategory_(ss, str_(b.name), '');
     case 'addWish': return addWish_(ss, b);
     case 'updateWish': return updateWish_(ss, b.id, b.patch || {});
     case 'deleteWish': return deleteWish_(ss, b.id);
@@ -254,6 +267,7 @@ function readAll_() {
     members: table_(ss, SPEC.members).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) { return toWish_(r.obj); }),
+    categories: table_(ss, SPEC.categories).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     updatedAt: new Date().toISOString(),
     version: VERSION,
   };
@@ -291,7 +305,7 @@ function toBook_(o) {
     id: str_(o.id), isbn: str_(o.isbn).replace(/[^0-9X]/gi, ''), title: str_(o.title), subtitle: str_(o.subtitle), author: str_(o.author),
     publisher: str_(o.publisher), year: str_(o.year), pages: num_(o.pages), lang: str_(o.lang), subjects: str_(o.subjects),
     series: str_(o.series), seriesNo: str_(o.seriesNo), shelf: str_(o.shelf), copies: num_(o.copies) || 1, heldBy: str_(o.heldBy),
-    readBy: str_(o.readBy).split(/\s*[,;]\s*/).filter(String), notes: str_(o.notes), cover: str_(o.cover), added: day_(o.added),
+    readBy: str_(o.readBy).split(/\s*[,;]\s*/).filter(String), notes: str_(o.notes), cover: str_(o.cover), added: day_(o.added), categories: list_(o.categories),
   };
 }
 
@@ -394,6 +408,7 @@ function fromBook_(b) {
   const o = {};
   SPEC.books.cols.forEach(function (c) { if (b[c[0]] !== undefined) o[c[0]] = b[c[0]]; });
   if (Array.isArray(o.readBy)) o.readBy = o.readBy.join(', ');
+  if (Array.isArray(o.categories)) o.categories = o.categories.join(', ');
   return o;
 }
 
@@ -427,7 +442,7 @@ function findBook_(t, id) {
 }
 
 const EDITABLE = ['isbn', 'title', 'subtitle', 'author', 'publisher', 'year', 'pages', 'lang', 'subjects', 'series', 'seriesNo',
-  'shelf', 'copies', 'heldBy', 'readBy', 'notes', 'cover'];
+  'shelf', 'copies', 'heldBy', 'readBy', 'notes', 'cover', 'categories'];
 
 function clean_(fields) {
   const o = {};
@@ -435,6 +450,7 @@ function clean_(fields) {
     if (fields[k] === undefined) return;
     let v = fields[k];
     if (k === 'readBy') v = (Array.isArray(v) ? v : String(v).split(',')).map(str_).filter(String).join(', ');
+    else if (k === 'categories') v = list_(Array.isArray(v) ? v.map(catName_) : v).join(', ');
     else if (k === 'copies') v = Math.max(1, Math.min(99, parseInt(v, 10) || 1));
     else if (k === 'pages') v = parseInt(v, 10) || '';
     else if (k === 'isbn') v = isbn13_(v) || String(v).replace(/[^0-9X]/gi, '');
@@ -452,8 +468,10 @@ function addBook_(ss, b) {
   if (f.isbn) {
     const same = t.rows.filter(function (r) { return isbn13_(r.obj.isbn) === f.isbn && str_(r.obj.shelf) === (f.shelf || ''); })[0];
     if (same) {
-      write_(t, same.n, {copies: (num_(same.obj.copies) || 1) + 1});
-      return {book: toBook_(Object.assign({}, same.obj, {copies: (num_(same.obj.copies) || 1) + 1})), bumped: true};
+      const patch = {copies: (num_(same.obj.copies) || 1) + 1};
+      if (f.categories) patch.categories = list_(str_(same.obj.categories) + ',' + f.categories).join(', ');
+      write_(t, same.n, patch);
+      return {book: toBook_(Object.assign({}, same.obj, patch)), bumped: true};
     }
   }
   const obj = Object.assign({copies: 1}, f, {id: newId_('L'), added: today_()});
@@ -469,7 +487,7 @@ function scanIsbn_(ss, b) {
   if (existing.length && !b.force) return {status: 'duplicate', isbn: isbn, books: existing};
   const m = lookupIsbn_(isbn);
   if (!m) return {status: 'notfound', isbn: isbn};
-  const f = clean_(m);
+  const f = clean_(Object.assign({}, m, {categories: b.categories || []}));
   const obj = Object.assign({copies: 1}, f, {isbn: isbn, shelf: str_(b.shelf), id: newId_('L'), added: today_()});
   append_(t, SPEC.books, fromBook_(obj));
   return {status: 'added', book: toBook_(obj), removedWishes: dropWishes_(ss, isbn)};
@@ -554,6 +572,33 @@ function returnLoan_(ss, b) {
     write_(loans, l.n, {bookId: obj.id});
   }
   return {loan: toLoan_(Object.assign({}, l.obj, {returned: today_()}, book ? {bookId: book.id} : {})), book: book};
+}
+
+// elenco senza doppioni da un testo separato da virgole (o da un array)
+function list_(v) {
+  return str_(v).split(/\s*[,;]\s*/).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+}
+// le virgole separano le categorie nella cella, quindi non possono stare nel nome
+function catName_(v) { return str_(v).replace(/[,;]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60); }
+
+// rinomina (to pieno) o rimuove (to vuoto) una categoria, nell'elenco e su tutti i libri
+function changeCategory_(ss, from, to) {
+  const c = table_(ss, SPEC.categories);
+  const hasTo = c.rows.some(function (r) { return str_(r.obj.name) === to; });
+  c.rows.slice().reverse().forEach(function (r) {
+    if (str_(r.obj.name) !== from || from === to) return;
+    if (to && !hasTo) write_(c, r.n, {name: to}); else c.sh.deleteRow(r.n);
+  });
+  const t = table_(ss, SPEC.books, true);
+  const changed = [];
+  t.rows.forEach(function (r) {
+    const have = list_(r.obj.categories);
+    if (have.indexOf(from) < 0) return;
+    const next = list_(have.map(function (x) { return x === from ? to : x; }).join(',')).join(', ');
+    write_(t, r.n, {categories: next});
+    changed.push(toBook_(Object.assign({}, r.obj, {categories: next})));
+  });
+  return {categories: table_(ss, SPEC.categories).rows.map(function (r) { return str_(r.obj.name); }).filter(String), books: changed};
 }
 
 function addName_(ss, spec, name) {

@@ -296,3 +296,9 @@ body.ro .tabbar-in{grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px
 /* Safari: il contenuto dei pulsanti va stirato esplicitamente */
 .cell{align-items:stretch;min-width:0}
 .cbox{width:100%}
+
+/* categorie: etichette da accendere e spegnere */
+.cats{flex-wrap:wrap;overflow:visible;margin-bottom:16px}
+.catin{font:inherit;font-size:16px;border:0;outline:0;border-radius:999px;padding:6px 14px;background:var(--fill);color:var(--label);min-width:150px}
+[data-rm]~.rv,.row .rv:has(+[data-edit]){white-space:nowrap;margin-left:auto}
+.row [data-edit],.row [data-edit]+[data-rm]{flex:none;margin-left:0}
