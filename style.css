@@ -300,5 +300,7 @@ body.ro .tabbar-in{grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px
 /* categorie: etichette da accendere e spegnere */
 .cats{flex-wrap:wrap;overflow:visible;margin-bottom:16px}
 .catin{font:inherit;font-size:16px;border:0;outline:0;border-radius:999px;padding:6px 14px;background:var(--fill);color:var(--label);min-width:150px}
-[data-rm]~.rv,.row .rv:has(+[data-edit]){white-space:nowrap;margin-left:auto}
-.row [data-edit],.row [data-edit]+[data-rm]{flex:none;margin-left:0}
+.catrow{gap:10px}
+.catrow>.cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catrow>.rv,.catrow>.tb{flex:none;margin:0;padding-left:0;padding-right:0;white-space:nowrap}
+.catrow>.tb{font-size:15px}

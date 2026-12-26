@@ -1089,7 +1089,7 @@ function openCategories() {
   const field = 'style="flex:1;min-width:0;border:0;background:none;outline:none;min-height:46px;font-size:17px" autocomplete="off"';
   const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Un libro può stare in più categorie. Rinominandone o rimuovendone una, cambiano anche i libri che la usano.</p><div class="group">${categoriesAll().map(c => c === editing
     ? `<form class="row" data-ren="${esc(c)}"><input name="n" value="${esc(c)}" aria-label="Nuovo nome" ${field}><button class="tb strong">Salva</button></form>`
-    : `<div class="row plain"><span>${esc(c)}</span><span class="rv">${plural(S.books.filter(b => b.categories.includes(c)).length, 'libro', 'libri')}</span><button type="button" class="tb" data-edit="${esc(c)}">Rinomina</button><button type="button" class="tb red" data-rm="${esc(c)}">Rimuovi</button></div>`).join('')}
+    : `<div class="row plain catrow"><span class="cn">${esc(c)}</span><span class="rv">${plural(S.books.filter(b => b.categories.includes(c)).length, 'libro', 'libri')}</span><button type="button" class="tb" data-edit="${esc(c)}">Rinomina</button><button type="button" class="tb red" data-rm="${esc(c)}">Rimuovi</button></div>`).join('')}
     <form class="row" id="catF"><input name="n" placeholder="Nuova categoria" aria-label="Nuova categoria" ${field}><button class="tb strong">Aggiungi</button></form></div>`});
   openModal({title: 'Categorie', left: {label: 'Fine', fn: closeModal, strong: true}});
   draw();
