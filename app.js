@@ -1087,9 +1087,9 @@ function openCategories() {
   if (!catsOn()) return toast('Per le categorie va aggiornato lo script del foglio', 3600);
   let editing = '';
   const field = 'style="flex:1;min-width:0;border:0;background:none;outline:none;min-height:46px;font-size:17px" autocomplete="off"';
-  const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Un libro può stare in più categorie. Rinominandone o rimuovendone una, cambiano anche i libri che la usano.</p><div class="group">${categoriesAll().map(c => c === editing
+  const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Tocca il nome di una categoria per metterci i libri già registrati. Un libro può stare in più categorie. Rinominandone o rimuovendone una, cambiano anche i libri che la usano.</p><div class="group">${categoriesAll().map(c => c === editing
     ? `<form class="row" data-ren="${esc(c)}"><input name="n" value="${esc(c)}" aria-label="Nuovo nome" ${field}><button class="tb strong">Salva</button></form>`
-    : `<div class="row plain catrow"><span class="cn">${esc(c)}</span><span class="rv">${plural(S.books.filter(b => b.categories.includes(c)).length, 'libro', 'libri')}</span><button type="button" class="tb" data-edit="${esc(c)}">Rinomina</button><button type="button" class="tb red" data-rm="${esc(c)}">Rimuovi</button></div>`).join('')}
+    : `<div class="row plain catrow"><button type="button" class="tb cn" data-pickfor="${esc(c)}">${esc(c)}</button><span class="rv">${plural(S.books.filter(b => b.categories.includes(c)).length, 'libro', 'libri')}</span><button type="button" class="tb" data-edit="${esc(c)}">Rinomina</button><button type="button" class="tb red" data-rm="${esc(c)}">Rimuovi</button></div>`).join('')}
     <form class="row" id="catF"><input name="n" placeholder="Nuova categoria" aria-label="Nuova categoria" ${field}><button class="tb strong">Aggiungi</button></form></div>`});
   openModal({title: 'Categorie', left: {label: 'Fine', fn: closeModal, strong: true}});
   draw();
@@ -1101,9 +1101,31 @@ function openCategories() {
   };
   $('#mBody').onclick = async e => {
     const ed = e.target.closest('[data-edit]'); if (ed) { editing = ed.dataset.edit; draw(); return $('[data-ren] input')?.focus(); }
+    const pk = e.target.closest('[data-pickfor]'); if (pk) return openCategoryBooks(pk.dataset.pickfor);
     const r = e.target.closest('[data-rm]'); if (!r) return;
     if (!r.dataset.armed) { r.dataset.armed = 1; r.textContent = 'Confermi?'; return; }
     await act('removeCategory', {name: r.dataset.rm}, 'Categoria rimossa').catch(() => {}); draw(); renderAll();
+  };
+}
+function openCategoryBooks(cat) {
+  let q = '', queue = Promise.resolve();
+  const chosen = new Map(); // scelte appena fatte, anche se il foglio non ha ancora risposto
+  const has = b => chosen.has(b.id) ? chosen.get(b.id) : b.categories.includes(cat);
+  const draw = () => {
+    const t = fold(q).trim(), l = S.books.filter(b => !t || b._hay.includes(t)).sort((a, b) => a._t.localeCompare(b._t));
+    $('#catList').innerHTML = l.length ? `<div class="group">${l.map(b => `<button type="button" class="row brow" data-book="${esc(b.id)}" aria-pressed="${has(b)}"><span class="cbox">${cvHTML(b)}</span><span class="rt"><b>${esc(b.title)}</b><span>${esc(b.author || 'Autore non indicato')}</span></span>${has(b) ? ICON.check : ''}</button>`).join('')}</div>` : '<p class="empty">Nessun libro corrisponde.</p>';
+  };
+  $('#mBody').onclick = $('#mBody').onsubmit = null;
+  setModal({title: cat, left: {label: 'Indietro', fn: () => { $('#mBody').onclick = null; openCategories(); }}, body: `<div class="sf" style="margin-bottom:16px">${ICON.search}<input id="catQ" type="search" placeholder="Cerca un libro" autocomplete="off"></div><div id="catList"></div>`});
+  draw(); $('#catQ').oninput = e => { q = e.target.value; draw(); };
+  $('#mBody').onclick = e => {
+    const row = e.target.closest('[data-book]'), b = row && S.byId.get(row.dataset.book); if (!b) return;
+    const on = !has(b); chosen.set(b.id, on); draw();
+    // uno alla volta, ripartendo dalle categorie che il libro ha in quel momento
+    queue = queue.then(() => {
+      const now = S.byId.get(b.id), categories = now.categories.filter(c => c !== cat); if (on) categories.push(cat);
+      return act('updateBook', {id: b.id, patch: {categories}});
+    }).catch(() => { chosen.delete(b.id); if ($('#catList')) draw(); });
   };
 }
 function cfgLink() { const s = btoa(JSON.stringify({u: S.cfg.u, t: S.cfg.t})).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); return location.origin + location.pathname + '#config=' + s; }
