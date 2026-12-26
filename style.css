@@ -305,3 +305,4 @@ body.ro .tabbar-in{grid-template-columns:repeat(2,minmax(0,1fr));max-width:320px
 .catrow>.rv,.catrow>.tb{flex:none;margin:0;padding-left:0;padding-right:0;white-space:nowrap}
 .catrow>.tb{font-size:15px}
 .catrow>button.cn{text-align:left;font-size:17px;color:var(--label)}
+.catrow>button.cn{flex:1;min-width:0}
