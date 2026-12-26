@@ -13,11 +13,15 @@
  *   Persone   le persone di casa
  *   Scaffali  gli scaffali / le librerie di casa
  *   Categorie le categorie dei libri (classici, avventura…), modificabili dall'app
+ *   Impostazioni le scelte fatte nell'app (promemoria, cosa vede chi ha il link)
+ *
+ * Le funzioni nuove dell'app salvano i loro dati con l'azione generica "write", che crea da sé
+ * colonne e fogli mancanti: così di norma questo script non va aggiornato.
  * Le colonne si riconoscono dal nome, quindi si possono riordinare a mano.
  */
 
 const APP_URL = 'https://filmauri.github.io/libreria/';
-const VERSION = 8; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
+const VERSION = 9; // da alzare quando cambiano le azioni; se l'app ne ha bisogno, alzare anche SCRIPT_MIN in app.js
 
 const SPEC = {
   books: {name: 'Libri', cols: [
@@ -31,6 +35,7 @@ const SPEC = {
   members: {name: 'Persone', cols: [['name', 'Nome']]},
   shelves: {name: 'Scaffali', cols: [['name', 'Nome']]},
   categories: {name: 'Categorie', cols: [['name', 'Nome']]},
+  settings: {name: 'Impostazioni', cols: [['name', 'Nome'], ['value', 'Valore']]},
   wishes: {name: 'Desideri', cols: [
     ['id', 'ID'], ['isbn', 'ISBN'], ['title', 'Titolo'], ['author', 'Autore'], ['publisher', 'Editore'], ['year', 'Anno'],
     ['cover', 'Copertina'], ['wantedBy', 'Chi lo vuole'], ['notes', 'Note'], ['added', 'Aggiunto']]},
@@ -56,6 +61,7 @@ function setup() {
   if (!props.getProperty('WRITE_TOKEN')) props.setProperty('WRITE_TOKEN', newKey_());
   const first = ss.getSheetByName('Foglio1') || ss.getSheetByName('Sheet1');
   if (first && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
+  ensureReminderTrigger_();
   try { showAppLink(); } catch (e) { /* eseguito dall'editor: niente finestre */ }
 }
 
@@ -186,26 +192,39 @@ function shareInfo_(b) {
   return {r: props.getProperty('READ_TOKEN'), name: props.getProperty('LIBRARY_NAME') || ''};
 }
 
+// Chi ha il link di sola lettura riceve solo i campi elencati qui; il proprietario può aggiungerne altri
+// (colonne del solo foglio Libri) dall'app, con le impostazioni "pubblico.*".
+const PUBLIC_BOOK = ['id', 'isbn', 'title', 'subtitle', 'author', 'publisher', 'year', 'pages', 'lang', 'subjects', 'series', 'seriesNo', 'shelf', 'copies', 'cover', 'added', 'categories'];
+
 function readPublic_() {
   const ss = book_();
   const props = PropertiesService.getScriptProperties();
-  return {
-    readOnly: true,
-    name: props.getProperty('LIBRARY_NAME') || '',
-    books: table_(ss, SPEC.books, true).rows.map(function (r) {
-      const b = toBook_(r.obj);
-      return {id: b.id, isbn: b.isbn, title: b.title, subtitle: b.subtitle, author: b.author, publisher: b.publisher, year: b.year, pages: b.pages,
-        lang: b.lang, subjects: b.subjects, series: b.series, seriesNo: b.seriesNo, shelf: b.shelf, copies: b.copies, cover: b.cover, added: b.added, categories: b.categories};
-    }),
-    wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) {
-      const w = toWish_(r.obj);
-      return {id: w.id, isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, wantedBy: w.wantedBy, added: w.added};
-    }),
-    loans: [], members: [],
-    categories: table_(ss, SPEC.categories).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
-    shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
-    version: VERSION,
-  };
+  const set = settings_(ss);
+  const extra = list_(set['pubblico.colonne']).map(norm_);
+  if (set['pubblico.note'] === 'si') extra.push(norm_('Note di lettura'));
+  if (set['pubblico.voto'] === 'si') extra.push(norm_('Voto'));
+  const out = {};
+  const lent = {};
+  if (set['pubblico.prestiti'] === 'si') table_(ss, SPEC.loans, true).rows.forEach(function (r) { if (!day_(r.obj.returned)) lent[str_(r.obj.bookId)] = true; });
+  const wishes = set['pubblico.desideri'] === 'no' ? [] : table_(ss, SPEC.wishes, true).rows.map(function (r) {
+    const w = toWish_(r.obj);
+    return {id: w.id, isbn: w.isbn, title: w.title, author: w.author, publisher: w.publisher, year: w.year, cover: w.cover, wantedBy: w.wantedBy, added: w.added};
+  });
+  out.readOnly = true;
+  out.name = props.getProperty('LIBRARY_NAME') || '';
+  out.books = table_(ss, SPEC.books, true).rows.map(function (r) {
+    const b = toBook_(r.obj), o = {x: {}};
+    PUBLIC_BOOK.forEach(function (k) { o[k] = b[k]; });
+    Object.keys(r.extra).forEach(function (h) { if (extra.indexOf(norm_(h)) >= 0) o.x[h] = r.extra[h]; });
+    if (lent[b.id]) o.lent = true;
+    return o;
+  });
+  out.wishes = wishes;
+  out.loans = []; out.members = [];
+  out.categories = table_(ss, SPEC.categories).rows.map(function (r) { return str_(r.obj.name); }).filter(String);
+  out.shelves = table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String);
+  out.version = VERSION;
+  return out;
 }
 
 function auth_(token) {
@@ -227,6 +246,7 @@ function dispatch_(b) {
   const libri = ss.getSheetByName(SPEC.books.name);
   if (!libri || colMap_(libri, SPEC.books).categories === undefined) ensureSheet_(ss, SPEC.books);
   switch (b.action) {
+    case 'write': return write2_(ss, b.ops || []);
     case 'addBook': return addBook_(ss, b);
     case 'scanIsbn': return scanIsbn_(ss, b);
     case 'addCopy': return addCopy_(ss, b);
@@ -262,8 +282,11 @@ function book_() {
 function readAll_() {
   const ss = book_();
   return {
-    books: table_(ss, SPEC.books, true).rows.map(function (r) { return toBook_(r.obj); }),
-    loans: table_(ss, SPEC.loans, true).rows.map(function (r) { return toLoan_(r.obj); }),
+    books: table_(ss, SPEC.books, true).rows.map(function (r) { return withExtra_(toBook_(r.obj), r); }),
+    loans: table_(ss, SPEC.loans, true).rows.map(function (r) { return withExtra_(toLoan_(r.obj), r); }),
+    settings: settings_(ss),
+    tables: otherTables_(ss),
+    sheetUrl: ss.getUrl(),
     members: table_(ss, SPEC.members).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     shelves: table_(ss, SPEC.shelves).rows.map(function (r) { return str_(r.obj.name); }).filter(String),
     wishes: table_(ss, SPEC.wishes, true).rows.map(function (r) { return toWish_(r.obj); }),
@@ -277,6 +300,7 @@ function table_(ss, spec, withIds) {
   const sh = ss.getSheetByName(spec.name) || ensureSheet_(ss, spec);
   const values = sh.getDataRange().getValues();
   const map = colMap_(sh, spec, values[0]);
+  const known = Object.keys(map).map(function (k) { return map[k]; });
   const rows = [];
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
@@ -287,9 +311,137 @@ function table_(ss, spec, withIds) {
       obj.id = newId_(spec === SPEC.loans ? 'P' : spec === SPEC.wishes ? 'D' : 'L');
       sh.getRange(i + 1, map.id + 1).setValue(obj.id);
     }
-    rows.push({n: i + 1, obj: obj, raw: row});
+    // le colonne che questo script non conosce (aggiunte dall'app o a mano) si tengono con il loro nome
+    const extra = {};
+    values[0].forEach(function (h, j) { if (known.indexOf(j) < 0 && str_(h) && row[j] !== '') extra[str_(h)] = str_(row[j]); });
+    rows.push({n: i + 1, obj: obj, extra: extra});
   }
   return {sh: sh, map: map, rows: rows, width: values[0].length};
+}
+
+function withExtra_(obj, r) { obj.x = r.extra; return obj; }
+
+function settings_(ss) {
+  const out = {};
+  if (!ss.getSheetByName(SPEC.settings.name)) return out;
+  table_(ss, SPEC.settings).rows.forEach(function (r) { if (str_(r.obj.name)) out[str_(r.obj.name)] = str_(r.obj.value); });
+  return out;
+}
+
+// i fogli che questo script non conosce (quelli che potranno creare le funzioni future)
+function otherTables_(ss) {
+  const mine = Object.keys(SPEC).map(function (k) { return SPEC[k].name; });
+  const out = {};
+  ss.getSheets().forEach(function (sh) {
+    if (mine.indexOf(sh.getName()) >= 0 || sh.getLastRow() < 2) return;
+    const v = sh.getDataRange().getValues();
+    if (norm_(v[0][0]) !== 'id') return; // solo i fogli creati dall'app, non quelli che hai fatto a mano
+    out[sh.getName()] = v.slice(1).map(function (row) {
+      const o = {}; v[0].forEach(function (h, j) { if (str_(h)) o[str_(h)] = str_(row[j]); }); return o;
+    });
+  });
+  return out;
+}
+
+/* ---------------- scrittura generica ---------------- */
+
+/*
+ * ops: [{table: 'Libri', op: 'set' | 'add' | 'del', key: 'ID', id: '…', values: {'Voto': 4}}]
+ * Le colonne si indicano con il loro nome nel foglio. "set" con upsert:true aggiunge la riga se non c'è.
+ */
+function write2_(ss, ops) {
+  if (!Array.isArray(ops) || !ops.length || ops.length > 100) throw new Error('Richiesta non valida');
+  ops.forEach(function (o) {
+    const name = str_(o.table);
+    if (!name || name.length > 40 || /[\[\]*?:\/\\]/.test(name)) throw new Error('Foglio non valido');
+    const key = str_(o.key) || 'ID';
+    const values = o.values || {};
+    let sh = ss.getSheetByName(name);
+    if (!sh) {
+      if (o.op === 'del') return;
+      sh = ss.insertSheet(name);
+      sh.getRange(1, 1).setValue(key).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+    let header = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(norm_);
+    const col = function (label) {
+      let i = header.indexOf(norm_(label));
+      if (i < 0) {
+        i = header.length === 1 && !header[0] ? 0 : header.length;
+        if (i + 1 > sh.getMaxColumns()) sh.insertColumnAfter(sh.getMaxColumns());
+        sh.getRange(1, i + 1).setValue(safe_(str_(label).slice(0, 60))).setFontWeight('bold');
+        header[i] = norm_(label);
+      }
+      return i;
+    };
+    const put = function (n) {
+      Object.keys(values).forEach(function (label) {
+        if (norm_(label) === norm_(key) && o.op === 'set') return;
+        const v = values[label];
+        const cell = sh.getRange(n, col(label) + 1);
+        if (typeof v === 'number') cell.setValue(v);
+        else cell.setNumberFormat('@').setValue(safe_(String(v === null || v === undefined ? '' : v).slice(0, 5000)));
+      });
+    };
+    const k = col(key);
+    const data = sh.getDataRange().getValues();
+    let n = 0;
+    for (let i = 1; i < data.length && !n; i++) if (str_(data[i][k]) === str_(o.id)) n = i + 1;
+    if (o.op === 'del') { if (n && str_(o.id)) sh.deleteRow(n); return; }
+    if (o.op === 'set' && n && str_(o.id)) return put(n);
+    if (o.op !== 'add' && !o.upsert) throw new Error('Riga non trovata: aggiorna la pagina.');
+    n = sh.getLastRow() + 1;
+    if (n > sh.getMaxRows()) sh.insertRowAfter(sh.getMaxRows());
+    sh.getRange(n, k + 1).setNumberFormat('@').setValue(safe_(str_(o.id) || newId_('X')));
+    put(n);
+  });
+  return {ok: true};
+}
+
+/* ---------------- promemoria dei prestiti ---------------- */
+
+const REMINDER_MAX = 3; // oltre tre email per lo stesso prestito non si insiste
+
+function ensureReminderTrigger_() {
+  const there = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'sendReminders'; });
+  if (!there) ScriptApp.newTrigger('sendReminders').timeBased().everyDays(1).atHour(10).create();
+}
+
+// Parte ogni mattina. Non manda niente se i promemoria non sono stati accesi dall'app.
+function sendReminders() {
+  const ss = book_();
+  const set = settings_(ss);
+  if (set['promemoria'] !== 'si') return;
+  const every = Math.max(3, parseInt(set['promemoria.giorni'], 10) || 30);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const t = table_(ss, SPEC.loans, true);
+    const today = today_();
+    const days = function (from) { return Math.round((Date.parse(today) - Date.parse(from)) / 864e5); };
+    const library = PropertiesService.getScriptProperties().getProperty('LIBRARY_NAME') || '';
+    t.rows.forEach(function (r) {
+      const email = str_(r.extra['Email']);
+      if (day_(r.obj.returned) || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email)) return;
+      const due = day_(r.obj.due), date = day_(r.obj.date), last = day_(r.extra['Ultimo promemoria']);
+      const sent = num_(r.extra['Promemoria inviati']);
+      if (sent >= REMINDER_MAX) return;
+      // il primo: il giorno dopo la data di rientro (o dopo N giorni, se non c'è); poi ogni N giorni
+      const now = last ? days(last) >= every : due ? days(due) >= 1 : date && days(date) >= every;
+      if (!now || MailApp.getRemainingDailyQuota() < 1) return;
+      const who = str_(r.obj.lentBy) || 'chi te l\'ha prestato';
+      MailApp.sendEmail({
+        to: email,
+        name: library || 'Libreria di casa',
+        subject: 'Un libro da restituire: ' + str_(r.obj.title).slice(0, 80),
+        body: 'Ciao ' + str_(r.obj.borrowedBy) + ',\n\nun promemoria: hai ancora «' + str_(r.obj.title) + '», preso in prestito' +
+          (date ? ' il ' + date.split('-').reverse().join('/') : '') + ' da ' + who + '.' +
+          (due ? '\nDoveva tornare il ' + due.split('-').reverse().join('/') + '.' : '') +
+          '\n\nQuando puoi, riportalo. Grazie!\n\nQuesta email è partita da sola dalla libreria di casa; per rispondere, scrivi pure qui.',
+      });
+      write2_(ss, [{table: SPEC.loans.name, op: 'set', id: str_(r.obj.id), values: {'Ultimo promemoria': today, 'Promemoria inviati': sent + 1}}]);
+    });
+  } finally { lock.releaseLock(); }
 }
 
 function colMap_(sh, spec, headerRow) {

@@ -67,6 +67,7 @@ const titleKey = t => fold(String(t || '').replace(ART, ''));
 function prep(b) {
   b._a = fold(surname(b.author) || b.title); b._t = titleKey(b.title);
   b._hay = fold([b.title, b.subtitle, b.author, b.publisher, b.isbn, b.series, b.subjects, b.shelf, b.year, ...(b.categories || [])].join(' '));
+  b.x ||= {};
   return b;
 }
 
@@ -102,6 +103,8 @@ const S = {cfg: LS.get('lib.cfg', null), demo: false, me: LS.get('lib.me', ''), 
 const SCRIPT_MIN = 4;
 const WISH_MIN = 6; // la lista dei desideri arriva con la versione 6 dello script
 const CAT_MIN = 8; // le categorie arrivano con la versione 8 dello script
+// dalla 9 lo script salva colonne e impostazioni generiche (azione "write"): le funzioni nuove di norma non lo richiedono più aggiornato
+const GEN_MIN = 9;
 const listOf = v => Array.isArray(v) ? v : String(v || '').split(/\s*[,;]\s*/).filter(Boolean);
 function setData(d) {
   S.scriptVersion = d.version || 0;
@@ -110,6 +113,7 @@ function setData(d) {
   S.loans = d.loans || []; S.members = d.members || []; S.shelves = d.shelves || [];
   S.wishes = Array.isArray(d.wishes) ? d.wishes : null;
   S.readOnly = !!d.readOnly; S.libName = d.name || '';
+  S.settings = d.settings || {}; S.sheetUrl = d.sheetUrl || '';
   document.body.classList.toggle('ro', S.readOnly);
   derive();
 }
@@ -117,13 +121,15 @@ function derive() {
   S.byId = new Map(S.books.map(b => [b.id, b]));
   S.loanOf = new Map(); for (const l of S.loans) if (!l.returned) S.loanOf.set(l.bookId, l);
 }
-function mergeBook(b) { if (!b) return; const nb = prep({...b, readBy: b.readBy || [], categories: listOf(b.categories)}); const i = S.books.findIndex(x => x.id === b.id); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
-function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = l; else S.loans.push(l); derive(); }
-function saveCache() { if (!S.demo && !S.viewing) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, categories: S.categories, wishes: S.wishes, version: S.scriptVersion}); }
+// le risposte alle singole azioni non riportano le colonne aggiuntive (x): si tengono quelle che c'erano
+function mergeBook(b) { if (!b) return; const i = S.books.findIndex(x => x.id === b.id); const nb = prep({...b, x: b.x || S.books[i]?.x, readBy: b.readBy || [], categories: listOf(b.categories)}); if (i >= 0) S.books[i] = nb; else S.books.push(nb); derive(); }
+function mergeLoan(l) { if (!l) return; const i = S.loans.findIndex(x => x.id === l.id); if (i >= 0) S.loans[i] = {...l, x: l.x || S.loans[i].x}; else S.loans.push(l); derive(); }
+function saveCache() { if (!S.demo && !S.viewing) LS.set('lib.cache', {books: S.books.map(({_a, _t, _hay, ...b}) => b), loans: S.loans, members: S.members, shelves: S.shelves, categories: S.categories, wishes: S.wishes, settings: S.settings, sheetUrl: S.sheetUrl, version: S.scriptVersion}); }
 function statusOf(b) {
   const l = S.loanOf.get(b.id);
   if (l) { const late = daysLate(l); return {k: 'loan', text: `Prestato a ${l.borrowedBy}`, short: `Prestato a ${l.borrowedBy}`, late, l}; }
   if (b.heldBy) return {k: 'held', text: b.heldBy === S.me ? 'Ce l\'hai tu' : `Ce l'ha ${b.heldBy}`, short: b.heldBy === S.me ? 'Ce l\'hai tu' : `Ce l'ha ${b.heldBy}`};
+  if (b.lent) return {k: 'loan', text: 'In prestito', short: 'In prestito', late: 0};
   return {k: 'shelf', text: b.shelf ? `In libreria · ${b.shelf}` : 'In libreria', short: ''};
 }
 
@@ -215,6 +221,32 @@ async function act(action, payload, okMsg) {
     throw e;
   }
 }
+const genOn = () => S.demo || S.scriptVersion >= GEN_MIN;
+const remindersOn = () => genOn() && S.settings?.promemoria === 'si';
+const stars = n => n >= 1 && n <= 5 ? '★'.repeat(n) + '☆'.repeat(5 - n) : '';
+const emailOf = name => { const k = fold(name).trim(); return k ? [...S.loans].reverse().find(l => fold(l.borrowedBy).trim() === k && l.x?.Email)?.x.Email || '' : ''; };
+// scrive colonne o impostazioni con i nomi usati nel foglio, poi allinea la copia sul telefono
+async function write(ops, okMsg) {
+  await act('write', {ops});
+  for (const o of ops) {
+    if (o.table === 'Impostazioni') S.settings = {...S.settings, [o.id]: String(o.values.Valore)};
+    const row = o.table === 'Libri' ? S.byId.get(o.id) : o.table === 'Prestiti' ? S.loans.find(l => l.id === o.id) : null;
+    if (row) { row.x = {...row.x}; for (const [k, v] of Object.entries(o.values)) if (v === '') delete row.x[k]; else row.x[k] = String(v); }
+  }
+  saveCache(); renderAll(); refreshDetail();
+  if (okMsg) toast(okMsg);
+}
+const setting = (id, value) => ({table: 'Impostazioni', op: 'set', key: 'Nome', id, upsert: true, values: {Valore: value}});
+function openReminders() {
+  if (!genOn()) return toast('Prima va aggiornata la libreria: trovi il link in alto nella pagina', 4200);
+  const every = S.settings?.['promemoria.giorni'] || '30';
+  openModal({title: 'Promemoria dei prestiti', left: {label: 'Fine', fn: closeModal, strong: true}, body: `<p class="sub" style="margin:0 4px 14px">Se vuoi, la libreria manda un'email a chi non ha ancora restituito un libro. Parte dal tuo indirizzo Gmail, anche a telefono spento.</p>
+    <div class="group"><label class="row switch"><span>Manda i promemoria</span><input type="checkbox" id="remOn"${remindersOn() ? ' checked' : ''}></label></div>
+    <div class="group form"><label class="row"><span>Ogni</span><select id="remEvery">${[7, 14, 30, 60].map(n => `<option value="${n}"${String(n) === String(every) ? ' selected' : ''}>${n} giorni</option>`).join('')}</select></label></div>
+    <p class="foot">La prima email parte il giorno dopo la data di rientro, o dopo questi giorni se non l'hai indicata. Poi si ripete, al massimo tre volte. Scrivi l'email quando presti il libro: senza, non parte niente.</p>`});
+  $('#remOn').onchange = e => write([setting('promemoria', e.target.checked ? 'si' : 'no'), setting('promemoria.giorni', $('#remEvery').value)], e.target.checked ? 'Promemoria accesi' : 'Promemoria spenti').catch(() => { e.target.checked = !e.target.checked; });
+  $('#remEvery').onchange = e => write([setting('promemoria.giorni', e.target.value)], 'Salvato').catch(() => {});
+}
 async function refresh(quiet) {
   try { setData(await api.load()); S.loaded = true; S.offline = false; S.lastLoad = Date.now(); saveCache(); renderAll(); refreshDetail(); setTimeout(fillMissingCovers, 1500); }
   catch (e) { console.warn(e); S.offline = true; S.loaded = true; renderAll(); if (!quiet) toast(e.message && !/fetch/i.test(e.message) ? e.message : 'Non riesco a raggiungere il foglio', 4200); }
@@ -258,8 +290,7 @@ function renderAll() {
   if (S.tab !== 'libreria') { $('#index').hidden = true; document.body.classList.remove('has-index'); }
 }
 const notice = () => S.readOnly ? `<p class="warn">Stai sfogliando ${S.libName ? `«${esc(S.libName)}»` : 'una libreria'} in sola lettura. <a href="guida.html" target="_blank" rel="noopener">Fanne una tua</a></p>` : S.demo ? '<p class="warn">Libri d\'esempio: le modifiche non vengono salvate. Collega il tuo foglio dal menu ⋯ → Collegamento.</p>' : S.offline ? '<p class="warn">Sei offline o il foglio non risponde: vedi l\'ultima copia salvata e le modifiche non sono possibili.</p>'
-  : S.scriptVersion && S.scriptVersion < SCRIPT_MIN ? '<p class="warn">Lo script del foglio è di una versione vecchia e qualcosa potrebbe non funzionare. Aggiornalo con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>'
-  : S.scriptVersion && S.scriptVersion < CAT_MIN ? '<p class="warn">Novità: le categorie. Per usarle aggiorna lo script del tuo foglio con il Code.gs nuovo: <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">istruzioni</a>.</p>' : '';
+  : S.scriptVersion && S.scriptVersion < GEN_MIN ? `<p class="warn">${S.scriptVersion < SCRIPT_MIN ? 'La tua libreria va aggiornata: qualcosa potrebbe non funzionare.' : 'Ci sono novità: voto, note di lettura, promemoria dei prestiti.'} Bastano cinque minuti al computer, una volta, per chi ha creato il foglio. <a href="aggiorna.html" target="_blank" rel="noopener">Aggiorna la libreria</a></p>` : '';
 
 /* libreria */
 function libList() {
@@ -456,6 +487,7 @@ $('#moreBtn').onclick = e => popMenu(e.currentTarget, S.viewing ? [
   {label: 'Condividi la libreria', fn: openShare},
   {label: 'Scaffali', fn: openShelves},
   {label: 'Categorie', fn: openCategories},
+  {label: 'Promemoria prestiti', fn: openReminders},
   {label: 'Copia l\'elenco (CSV)', fn: copyCsv},
   {label: 'Collegamento', fn: openConnection},
 ]);
@@ -526,7 +558,7 @@ function refreshDetail() {
   const b = S.byId.get(D.open.id);
   if (!b) { if (!D.open.b.stub) closeDetail(true); else renderInfo(); return; }
   if (b.cover !== D.open.b.cover && !D.anims.length) dSlot.innerHTML = cvHTML(b);
-  D.open.b = b; if (D.mode !== 'cats') renderInfo();
+  D.open.b = b; if (!['cats', 'readnotes', 'mail'].includes(D.mode)) renderInfo();
 }
 const setMode = m => { D.mode = m; if (D.open && !D.closing) renderInfo(); };
 $('#dClose').onclick = () => closeDetail();
@@ -557,7 +589,7 @@ const inforow = (k, v) => v ? `<div class="row plain"><span>${k}</span><span cla
 function infoReadOnly(b, st) {
   const head = `<h2 id="dTitle">${esc(b.title)}</h2>${b.subtitle ? `<p class="dsub">${esc(b.subtitle)}</p>` : ''}<p class="dau">${esc(b.author || 'Autore non indicato')}</p>
     <div class="dbadges">${b.series ? `<span class="badge series">${esc(b.series)}${b.seriesNo ? ' · ' + esc(b.seriesNo) : ''}</span>` : ''}${b.lang ? `<span class="badge">${esc(b.lang)}</span>` : ''}</div>`;
-  return head + `<div class="group">${inforow('Scaffale', b.shelf)}${b.copies > 1 ? inforow('Copie', String(b.copies)) : ''}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Categorie', b.categories.join(', '))}${inforow('Argomenti', b.subjects)}</div>`;
+  return head + `<div class="group">${inforow('Scaffale', b.shelf)}${b.copies > 1 ? inforow('Copie', String(b.copies)) : ''}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Categorie', b.categories.join(', '))}${inforow('Argomenti', b.subjects)}${inforow('Voto', stars(+b.x.Voto))}${inforow('Note di lettura', b.x['Note di lettura'])}${b.lent ? inforow('Stato', 'In prestito') : ''}</div>`;
 }
 function infoHTML(b) {
   const st = statusOf(b), l = st.l, mineRead = S.me && b.readBy.includes(S.me), ro = S.demo ? false : S.offline;
@@ -569,6 +601,7 @@ function infoHTML(b) {
   if (D.mode === 'lend') return head + status + `<p class="gh">Presta a qualcuno</p><form id="lendF"><div class="group form">
       <label class="row"><span>A chi</span><input id="lendWho" name="who" autocomplete="off" placeholder="Nome" required></label>
       <label class="row"><span>Rientro</span><input name="due" type="date" min="${today()}"></label>
+      ${remindersOn() ? '<label class="row"><span>Email</span><input name="email" type="email" placeholder="Per il promemoria" autocomplete="off"></label>' : ''}
       <label class="row"><span>Note</span><input name="notes" autocomplete="off" placeholder="Facoltative"></label></div>
       <p class="foot">Lo presta ${esc(S.me)}.</p><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Presta</button></div></form>`;
   if (D.mode === 'shelf' || D.mode === 'confirm') {
@@ -578,10 +611,12 @@ function infoHTML(b) {
     return head + status + `<p class="gh">${title}</p><div class="group">${shelvesAll().filter(s => s && !(p.kind === 'copy' && s === b.shelf)).map(s => `<button type="button" class="row plain" data-shelf="${esc(s)}"><span>${esc(s)}</span>${s === b.shelf && p.kind !== 'copy' ? ICON.check : ''}</button>`).join('')}
       <form class="row" data-newshelf><input name="n" placeholder="Nuovo scaffale" autocomplete="off" style="flex:1;border:0;background:none;outline:none;min-height:46px;font-size:17px"><button class="tb strong">Usa</button></form></div><div class="group"><button type="button" class="row" data-act="back">Annulla</button></div>`;
   }
+  if (D.mode === 'readnotes') return head + `<p class="gh">Note di lettura</p><form id="rnF"><div class="group form"><label class="row"><textarea name="t" rows="8" maxlength="5000" placeholder="Cosa ti è rimasto, le frasi da ricordare…">${esc(b.x['Note di lettura'] || '')}</textarea></label></div><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Salva</button></div></form>`;
+  if (D.mode === 'mail' && l) return head + status + `<p class="gh">Promemoria via email</p><form id="mailF"><div class="group form"><label class="row"><span>Email</span><input name="email" type="email" value="${esc(l.x?.Email || emailOf(l.borrowedBy))}" placeholder="di ${esc(l.borrowedBy)}" autocomplete="off"></label></div><p class="foot">Lascia vuoto per non mandare niente.</p><div class="btns"><button type="button" class="bt gray" data-act="back">Annulla</button><button class="bt fill">Salva</button></div></form>`;
   if (D.mode === 'cats') return head + `<p class="gh">Categorie</p>${catPicker(b.categories)}<div class="btns"><button type="button" class="bt fill wide" data-act="back">Fine</button></div>`;
   const acts = [];
   if (!b.stub) {
-    if (st.k === 'loan') acts.push(`<button type="button" class="row strong" data-act="return">Segna restituito</button>`);
+    if (st.k === 'loan') acts.push(`<button type="button" class="row strong" data-act="return">Segna restituito</button>`, remindersOn() ? `<button type="button" class="row" data-act="mail">${l?.x?.Email ? 'Promemoria a ' + esc(l.x.Email) : 'Aggiungi l\'email per il promemoria'}</button>` : '');
     else {
       if (st.k === 'held') acts.push(`<button type="button" class="row strong" data-act="putback">Rimetti a posto</button>`);
       if (!S.me || b.heldBy !== S.me) acts.push(`<button type="button" class="row" data-act="take">Lo prendo io</button>`);
@@ -589,10 +624,11 @@ function infoHTML(b) {
     }
     acts.push(`<button type="button" class="row" data-act="read">${mineRead ? 'Letto da te · togli' : 'Segna come letto'}</button>`);
   } else if (l) acts.push(`<button type="button" class="row strong" data-act="return">Segna restituito</button>`);
+  const mine = b.stub || !genOn() ? '' : `<div class="group"><div class="row plain"><span>Voto</span><span class="stars">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-act="star" data-n="${n}" aria-label="${plural(n, 'stella', 'stelle')}" aria-pressed="${+b.x.Voto >= n}"${ro ? ' disabled' : ''}>★</button>`).join('')}</span></div>${b.x['Note di lettura'] ? `<div class="rnote">${esc(b.x['Note di lettura'])}</div>` : ''}${ro ? '' : `<button type="button" class="row" data-act="readnotes">${b.x['Note di lettura'] ? 'Modifica le note di lettura' : 'Scrivi una nota di lettura'}</button>`}</div>`;
   const info = b.stub ? '' : `<div class="group">${inforow('Scaffale', b.shelf || 'Nessuno')}${catsOn() ? inforow('Categorie', b.categories.join(', ') || 'Nessuna') : ''}<div class="row plain"><span>Copie</span><span class="stepper"><button type="button" data-act="minus" aria-label="Una copia in meno"${b.copies <= 1 ? ' disabled' : ''}>−</button><button type="button" disabled style="font-size:16px;color:var(--label);width:40px">${b.copies}</button><button type="button" data-act="plus" aria-label="Una copia in più">+</button></span></div>
     ${inforow('Letto da', b.readBy.join(', '))}${inforow('Editore', b.publisher)}${inforow('Anno', b.year)}${inforow('Pagine', b.pages)}${inforow('ISBN', b.isbn)}${inforow('Argomenti', b.subjects)}${inforow('Note', b.notes)}${inforow('Aggiunto', fmtDay(b.added, true))}</div>
     <div class="group"><button type="button" class="row" data-act="move">Cambia scaffale</button>${catsOn() && !ro ? '<button type="button" class="row" data-act="cats">Scegli le categorie</button>' : ''}<button type="button" class="row" data-act="copy">Aggiungi una copia in un altro scaffale</button><button type="button" class="row" data-act="edit">Modifica</button><button type="button" class="row red" data-act="del">Rimuovi dalla libreria</button></div>`;
-  return head + status + (ro ? '<p class="warn">Sei offline: le modifiche tornano disponibili quando il foglio risponde.</p>' : `<div class="group">${acts.join('')}</div>`) + info;
+  return head + status + (ro ? '<p class="warn">Sei offline: le modifiche tornano disponibili quando il foglio risponde.</p>' : `<div class="group">${acts.join('')}</div>`) + mine + info;
 }
 function needMe(then) { if (S.me) return then(); D.after = then; setMode('who'); }
 function bindInfo() {
@@ -601,7 +637,22 @@ function bindInfo() {
   if (D.mode === 'cats') { let queue = Promise.resolve(); bindCats(dInfo, categories => { queue = queue.then(() => api.call('updateBook', {id: b.id, patch: {categories}})).then(r => { mergeBook(r.book); D.open && D.open.id === b.id && (D.open.b = S.byId.get(b.id)); saveCache(); renderAll(); }).catch(e => toast(e.message || 'Operazione non riuscita', 4200)); }); }
   if (D.mode === 'who') bindChooser(dInfo, () => { renderAll(); const t = D.after; D.after = null; D.mode = 'view'; refreshDetail(); t && t(); });
   const lf = $('#lendF', dInfo);
-  if (lf) lf.onsubmit = async e => { e.preventDefault(); const f = e.target; const btn = f.querySelector('.fill'); btn.disabled = true; try { await act('lend', {id: b.id, borrowedBy: f.who.value.trim(), due: f.due.value, notes: f.notes.value.trim(), lentBy: S.me}, `Prestato a ${f.who.value.trim()}`); D.mode = 'view'; refreshDetail(); } catch { btn.disabled = false; } };
+  if (lf) {
+    // chi ha già ricevuto un promemoria non deve ridare l'email
+    if (lf.email) lf.who.onchange = () => { if (!lf.email.value) lf.email.value = emailOf(lf.who.value.trim()); };
+    lf.onsubmit = async e => {
+      e.preventDefault(); const f = e.target, btn = f.querySelector('.fill'), email = f.email?.value.trim(); btn.disabled = true;
+      try {
+        const r = await act('lend', {id: b.id, borrowedBy: f.who.value.trim(), due: f.due.value, notes: f.notes.value.trim(), lentBy: S.me}, `Prestato a ${f.who.value.trim()}`);
+        D.mode = 'view'; refreshDetail();
+        if (email) await write([{table: 'Prestiti', op: 'set', id: r.loan.id, values: {Email: email}}]);
+      } catch { btn.disabled = false; }
+    };
+  }
+  const rn = $('#rnF', dInfo);
+  if (rn) rn.onsubmit = async e => { e.preventDefault(); const t = rn.t.value.trim(); rn.querySelector('.fill').disabled = true; try { await write([{table: 'Libri', op: 'set', id: b.id, values: {'Note di lettura': t}}], 'Nota salvata'); D.mode = 'view'; refreshDetail(); } catch { rn.querySelector('.fill').disabled = false; } };
+  const mf = $('#mailF', dInfo);
+  if (mf) mf.onsubmit = async e => { e.preventDefault(); const l = S.loanOf.get(b.id); if (!l) return; try { await write([{table: 'Prestiti', op: 'set', id: l.id, values: {Email: mf.email.value.trim()}}], 'Salvato'); D.mode = 'view'; refreshDetail(); } catch {} };
   const ns = $('[data-newshelf]', dInfo);
   if (ns) ns.onsubmit = async e => { e.preventDefault(); const n = ns.n.value.trim(); if (!n) return; await act('addShelf', {name: n}).catch(() => {}); chooseShelf(n); };
   dInfo.querySelectorAll('[data-shelf]').forEach(x => x.onclick = () => chooseShelf(x.dataset.shelf));
@@ -622,6 +673,8 @@ dInfo.addEventListener('click', async e => {
   const b = D.open.b, a = t.dataset.act, l = S.loanOf.get(b.id);
   if (a === 'back') { D.mode = 'view'; D.pending = null; return refreshDetail(); }
   if (a === 'cats') return setMode('cats');
+  if (a === 'readnotes' || a === 'mail') return setMode(a);
+  if (a === 'star') return write([{table: 'Libri', op: 'set', id: b.id, values: {Voto: +b.x.Voto === +t.dataset.n ? '' : +t.dataset.n}}]).catch(() => {}); // ritoccare il voto lo toglie
   if (a === 'take') return needMe(() => act('updateBook', {id: b.id, patch: {heldBy: S.me}}, 'Ce l\'hai tu').catch(() => {}));
   if (a === 'lend') return needMe(() => { setMode('lend'); setTimeout(() => $('#lendWho')?.focus(), 30); });
   if (a === 'putback') { D.pending = {kind: 'putback'}; return setMode(b.shelf ? 'confirm' : 'shelf'); }
@@ -940,7 +993,7 @@ function wishCellHTML(w) {
 function renderDesideri() {
   const v = $('#v-desideri');
   if (!wishesOn()) {
-    v.innerHTML = `<h1 class="large">Desideri</h1>${notice()}<div class="empty"><b>Manca un aggiornamento del foglio</b>Per la lista dei desideri lo script del foglio va aggiornato. <a href="https://github.com/filmauri/libreria#updating" target="_blank" rel="noopener">Istruzioni</a></div>`;
+    v.innerHTML = `<h1 class="large">Desideri</h1>${notice()}<div class="empty"><b>Manca un aggiornamento del foglio</b>Per la lista dei desideri la libreria va aggiornata. <a href="aggiorna.html" target="_blank" rel="noopener">Come si fa</a></div>`;
     return;
   }
   const all = (S.wishes || []).slice().sort((a, b) => (b.added || '').localeCompare(a.added || '') || titleKey(a.title).localeCompare(titleKey(b.title)));
@@ -986,7 +1039,7 @@ function openWish(id) {
 }
 function openWishAdd() {
   S.addMode = 'wish';
-  if (!wishesOn()) return toast('Per i desideri va aggiornato lo script del foglio', 3600);
+  if (!wishesOn()) return toast('Per i desideri va aggiornata la libreria', 3600);
   openModal({title: 'Aggiungi ai desideri', left: {label: 'Chiudi', fn: closeModal}, body: `
     <div class="hero drop" id="addDrop">${ICON.barcode}<b>Scansiona il codice a barre</b><span>In libreria o da un amico: ogni libro inquadrato finisce nei desideri, con il link per comprarlo.</span></div>
     <div class="btns"><button type="button" class="bt fill" id="goScan">${ICON.cam}Scansiona</button><button type="button" class="bt gray" id="goPhoto">${ICON.photo}Da una foto</button></div>
@@ -1055,19 +1108,21 @@ async function onWishScan(isbn) {
 /* ---------- condividere la libreria in sola lettura ---------- */
 async function openShare() {
   if (S.demo) return toast('Nella prova con i libri d\'esempio non si può condividere');
-  if (S.scriptVersion < 7) return toast('Per condividere va aggiornato lo script del foglio', 3600);
+  if (S.scriptVersion < 7) return toast('Per condividere va aggiornata la libreria', 3600);
   openModal({title: 'Condividi la libreria', left: {label: 'Fine', fn: closeModal, strong: true}, body: `<div class="work">${ICON.spin}<p>Preparo il link…</p></div>`});
   let info;
   try { info = await api.call('shareInfo', {}); } catch (e) { return setModal({body: `<p class="warn">${esc(e.message || 'Non riesco a preparare il link')}</p>`}); }
   const draw = () => {
     const link = info.r ? location.origin + location.pathname + '#view=' + btoa(JSON.stringify({u: S.cfg.u, r: info.r})).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '';
-    setModal({body: `<p class="sub" style="margin:0 4px 14px">Chi ha questo link vede i tuoi libri, gli scaffali e i desideri. Non vede le persone di casa né i prestiti, e non può cambiare niente.</p>
+    setModal({body: `<p class="sub" style="margin:0 4px 14px">Chi ha questo link vede i tuoi libri e gli scaffali, e non può cambiare niente. Non vede mai le persone di casa né a chi hai prestato un libro.</p>
+      ${genOn() ? `<p class="gh">Cosa vede chi ha il link</p><div class="group">${[['desideri', 'I desideri', 'si'], ['voto', 'I voti', 'no'], ['note', 'Le note di lettura', 'no'], ['prestiti', 'Quali libri sono in prestito', 'no']].map(([k, label, def]) => `<label class="row switch"><span>${label}</span><input type="checkbox" data-pub="${k}"${(S.settings?.['pubblico.' + k] || def) === 'si' ? ' checked' : ''}></label>`).join('')}</div>` : ''}
       <div class="group form"><label class="row"><span>Nome</span><input id="shName" value="${esc(info.name)}" placeholder="La libreria di ${esc(S.me || '…')}" autocomplete="off"></label></div>
       ${link ? `<div class="group"><div class="row plain" style="word-break:break-all;font-size:13px;color:var(--label2);padding:10px 16px">${esc(link)}</div></div>
       <div class="btns"><button type="button" class="bt fill" id="shCopy">Copia il link</button>${navigator.share ? '<button type="button" class="bt gray" id="shSend">Invia…</button>' : ''}</div>
       <div class="group"><button type="button" class="row" id="shRotate">Cambia link (quello vecchio smette di funzionare)</button><button type="button" class="row red" id="shOff">Smetti di condividere</button></div>`
       : `<div class="btns"><button type="button" class="bt fill wide" id="shOn">Crea il link</button></div>`}`});
     const name = () => $('#shName').value.trim();
+    $$('#mBody [data-pub]').forEach(c => c.onchange = () => write([setting('pubblico.' + c.dataset.pub, c.checked ? 'si' : 'no')], 'Salvato').catch(() => { c.checked = !c.checked; }));
     $('#shName').onchange = async () => { try { info = await api.call('shareInfo', {name: name()}); S.libName = info.name; } catch {} };
     $('#shCopy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(link); toast('Link copiato'); } catch { toast('Copia non riuscita'); } });
     $('#shSend')?.addEventListener('click', () => navigator.share({title: name() || 'La mia libreria', text: 'Ecco la mia libreria', url: link}).catch(() => {}));
@@ -1088,7 +1143,7 @@ function openShelves() {
   $('#mBody').onclick = async e => { const r = e.target.closest('[data-rm]'); if (!r) return; await act('removeShelf', {name: r.dataset.rm}).catch(() => {}); draw(); };
 }
 function openCategories() {
-  if (!catsOn()) return toast('Per le categorie va aggiornato lo script del foglio', 3600);
+  if (!catsOn()) return toast('Per le categorie va aggiornata la libreria', 3600);
   let editing = '';
   const field = 'style="flex:1;min-width:0;border:0;background:none;outline:none;min-height:46px;font-size:17px" autocomplete="off"';
   const draw = () => setModal({body: `<p class="sub" style="margin:0 4px 14px">Tocca il nome di una categoria per metterci i libri già registrati. Un libro può stare in più categorie. Rinominandone o rimuovendone una, cambiano anche i libri che la usano.</p><div class="group">${categoriesAll().map(c => c === editing
@@ -1184,6 +1239,7 @@ const demo = (() => {
     lookup: async isbn => { await sleep(500); return LOOK[isbn] ? {...LOOK[isbn], isbn} : null; },
     call: async (a, p) => {
       await sleep(250);
+      if (a === 'write') { for (const o of p.ops) { const row = (o.table === 'Libri' ? db.books : o.table === 'Prestiti' ? db.loans : []).find(r => r.id === o.id); if (row) row.x = {...row.x, ...o.values}; else if (o.table === 'Impostazioni') (db.settings ||= {})[o.id] = o.values.Valore; } return {ok: true}; }
       if (a === 'addBook') { const f = p.book; const same = f.isbn && db.books.find(b => b.isbn === f.isbn && b.shelf === (f.shelf || '')); if (same) { same.copies++; return {book: clone(same), bumped: true}; } const b = {copies: 1, readBy: [], heldBy: '', categories: [], ...f, id: id('d'), added: today()}; db.books.push(b); return {book: clone(b)}; }
       if (a === 'scanIsbn') { const ex = db.books.filter(b => b.isbn === p.isbn); if (ex.length) return {status: 'duplicate', books: clone(ex)}; const m = LOOK[p.isbn]; if (!m) return {status: 'notfound', isbn: p.isbn}; const b = {copies: 1, readBy: [], heldBy: '', subtitle: '', subjects: '', series: '', seriesNo: '', notes: '', ...m, categories: [...(p.categories || [])], isbn: p.isbn, shelf: p.shelf, id: id('d'), added: today()}; db.books.push(b); return {status: 'added', book: clone(b)}; }
       if (a === 'addCopy') { const s = find(p.id), same = db.books.find(b => b.shelf === p.shelf && (s.isbn ? b.isbn === s.isbn : b.id === s.id)); if (same) { same.copies++; return {book: clone(same)}; } const b = {...clone(s), id: id('d'), shelf: p.shelf, copies: 1, heldBy: '', readBy: [], added: today()}; db.books.push(b); return {book: clone(b)}; }

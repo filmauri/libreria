@@ -10,7 +10,7 @@ A catalogue of the books at home, used on the phone like an app. Your data stays
 
 You add a book by scanning its barcode, photographing the back cover, or typing or dictating the ISBN. Title, author, publisher, year and cover are filled in from the Italian library catalogue (SBN), Open Library and Google Books.
 
-Then you can browse by cover or as a list, search, and filter by shelf or category. Categories (classics, adventure and so on) are yours to add, rename and remove from ⋯ → **Categorie**, and a book can belong to more than one. For each book you can see who has it, lend it with a return date, and mark it as read. A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. A Wishes tab keeps the books you'd like to buy, each with a link to Amazon; when one comes home, it moves to the library with one tap. You can also share a read-only link: whoever opens it sees your books and your wishes, but not the people at home, who has what, or your loans. The app works offline and installs on the home screen.
+Then you can browse by cover or as a list, search, and filter by shelf or category. Categories (classics, adventure and so on) are yours to add, rename and remove from ⋯ → **Categorie**, and a book can belong to more than one. For each book you can see who has it, lend it with a return date, mark it as read, rate it and keep reading notes. The sheet's owner can turn on email reminders for overdue loans (off by default, at most three per loan). A Loans tab flags overdue books, and a People tab shows what each person has, has lent and has read. A Wishes tab keeps the books you'd like to buy, each with a link to Amazon; when one comes home, it moves to the library with one tap. You can also share a read-only link: whoever opens it sees your books and your wishes, but not the people at home, who has what, or your loans. The app works offline and installs on the home screen.
 
 ## Get started
 
@@ -28,7 +28,7 @@ The link contains your sheet's secret key, so only share it with people you live
 
 ## How it works
 
-The app is a static page on GitHub Pages. It stores nothing itself. Your sheet has six tabs: Libri (books), Prestiti (loans), Persone (people), Scaffali (shelves), Categorie (categories) and Desideri (wishes). The script bound to the sheet reads and writes them and looks up ISBNs. Your devices talk straight to your script, so nobody else can see your books, including whoever runs this repository.
+The app is a static page on GitHub Pages. It stores nothing itself. Your sheet has six tabs: Libri (books), Prestiti (loans), Persone (people), Scaffali (shelves), Categorie (categories) and Desideri (wishes), plus Impostazioni (settings). The script bound to the sheet reads and writes them and looks up ISBNs. Your devices talk straight to your script, so nobody else can see your books, including whoever runs this repository.
 
 ```
 index.html, app.js, style.css    the app
@@ -42,7 +42,7 @@ Your sheet's secret key is in the connection link and on each connected device. 
 
 The script can only open the sheet it lives in, not the rest of your Drive. The key travels in the body of each request, not in the address. Text that starts with `=` is always saved as text, never as a formula. The app runs under a strict Content Security Policy, and the barcode library is checked against a fixed hash before it runs.
 
-**Sharing.** In the app, ⋯ → **Condividi la libreria** creates a second, read-only key with its own link. It can only read titles, authors, shelves, covers and wishes; it cannot read who holds or has read a book, notes, loans or people, and it cannot write. **Cambia link** replaces it and **Smetti di condividere** turns it off.
+**Sharing.** In the app, ⋯ → **Condividi la libreria** creates a second, read-only key with its own link. It can only read titles, authors, shelves, covers and wishes; it never reads who holds or has read a book, private notes, borrowers or people, and it cannot write. The owner chooses in the app whether it also shows wishes (on by default), ratings, reading notes and which books are out on loan. **Cambia link** replaces it and **Smetti di condividere** turns it off.
 
 ## Good to know
 
@@ -54,7 +54,7 @@ The script can only open the sheet it lives in, not the rest of your Drive. The 
 
 ## Updating
 
-The app updates itself. If it shows a notice that your script is out of date, replace the script with the new [`Code.gs`](apps-script/Code.gs). Open Extensions → Apps Script, paste the new code and save. Then go to Deploy → Manage deployments, click the pencil, choose "New version" and Deploy. If Google asks you to authorise the script again, accept as the first time. The URL stays the same, so your phones stay connected.
+The app updates itself, and from script version 9 new features normally don't need a new script: the script has a generic `write` action that creates the columns and sheets it is asked for. Owners of an older sheet update it once, following [aggiorna.html](https://filmauri.github.io/libreria/aggiorna.html) (in Italian). A new script is only needed for things the server itself must do, such as sending email or deciding what a read-only link may see.
 
 ## Run your own copy
 

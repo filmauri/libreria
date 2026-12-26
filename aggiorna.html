@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Libreria · aggiorna</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#000);--card:light-dark(#f5f5f7,#1c1c1e);--label:light-dark(#1d1d1f,#f5f5f7);--label2:light-dark(#6e6e73,#a1a1a6);--sep:light-dark(#d2d2d7,#38383a);--tint:light-dark(#0071e3,#2997ff);--accent:#f2621f;
+  --sys:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--label);font:17px/1.5 var(--sys);-webkit-font-smoothing:antialiased}
+a{color:var(--tint);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:720px;margin:0 auto;padding:0 22px}
+header{text-align:center;padding:72px 0 40px}
+header img.logo{width:96px;height:96px;border-radius:22px;box-shadow:0 14px 40px rgba(242,98,31,.28)}
+h1{font-size:clamp(40px,8vw,64px);line-height:1.05;letter-spacing:-.02em;margin:24px 0 12px}
+.lead{font-size:clamp(19px,3.2vw,23px);line-height:1.35;color:var(--label2);max-width:560px;margin:0 auto 28px}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 24px;border-radius:999px;font-weight:600;font-size:17px}
+.btn.fill{background:var(--tint);color:#fff}.btn.ghost{background:var(--card);color:var(--tint)}
+.btn:hover{text-decoration:none;filter:brightness(1.05)}
+.shot{display:block;width:100%;max-width:720px;margin:44px auto 0;border-radius:22px;background:var(--card)}
+section{padding:56px 0;border-top:1px solid var(--sep)}
+h2{font-size:clamp(28px,5vw,40px);line-height:1.1;letter-spacing:-.015em;margin:0 0 10px}
+.kick{font-size:15px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.06em;margin:0 0 8px}
+.sub{color:var(--label2);margin:0 0 28px;font-size:19px}
+.feats{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.feat{background:var(--card);border-radius:18px;padding:22px}
+.feat b{display:block;font-size:19px;margin-bottom:4px}.feat p{margin:0;color:var(--label2);font-size:16px}
+.feat svg{width:34px;height:34px;fill:none;stroke:var(--c);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin-bottom:10px}
+ol.steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;gap:14px}
+ol.steps li{counter-increment:s;position:relative;background:var(--card);border-radius:18px;padding:20px 22px 20px 72px}
+ol.steps li::before{content:counter(s);position:absolute;left:20px;top:18px;width:36px;height:36px;border-radius:50%;background:var(--tint);color:#fff;font-weight:700;display:grid;place-items:center}
+ol.steps b{display:block;font-size:19px;margin-bottom:4px}
+ol.steps p{margin:0;color:var(--label2);font-size:16px}
+.kbd{font-weight:600;color:var(--label)}
+.note{background:var(--card);border-radius:14px;padding:14px 18px;color:var(--label2);font-size:15px;margin-top:18px}
+details{border-bottom:1px solid var(--sep);padding:16px 0}
+summary{font-weight:600;font-size:18px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";float:right;color:var(--label2);font-weight:400}
+details[open] summary::after{content:"–"}
+details p{color:var(--label2);margin:10px 0 0}
+footer{padding:40px 0 64px;color:var(--label2);font-size:14px;text-align:center;border-top:1px solid var(--sep)}
+#copy{border:0;cursor:pointer;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header style="padding:48px 0 28px">
+  <h1>Aggiorna la libreria</h1>
+  <p class="lead">Cinque minuti, dal computer, una volta sola. Lo fa chi ha creato il foglio; i tuoi libri non si toccano.</p>
+</header>
+<ol class="steps">
+  <li><b>Apri il tuo foglio</b><p>Dal computer vai su <a href="https://drive.google.com/drive/search?q=Libreria" target="_blank" rel="noopener">Google Drive</a> e apri il foglio della libreria. Poi, nel menu in alto, scegli <span class="kbd">Estensioni → Apps Script</span>.</p></li>
+  <li><b>Copia il nuovo programmino</b><p>Premi il pulsante qui sotto.</p><p><button type="button" class="btn fill" id="copy" disabled>Preparo…</button></p><p id="msg" role="status"></p></li>
+  <li><b>Incollalo al posto del vecchio</b><p>Nella scheda di Apps Script clicca dentro il testo, premi <span class="kbd">Ctrl+A</span> (su Mac <span class="kbd">⌘A</span>), poi <span class="kbd">Ctrl+V</span> (<span class="kbd">⌘V</span>), poi l'icona del dischetto per salvare.</p></li>
+  <li><b>Autorizzalo</b><p>Torna al foglio, ricarica la pagina e scegli <span class="kbd">Libreria → Prepara il foglio</span>. Google richiede il permesso, perché ora la libreria può mandare i promemoria via email se li accendi: scegli il tuo account, poi <span class="kbd">Avanzate → Vai a Libreria (non sicuro) → Consenti</span>. Se si apre una finestra con il tuo link, chiudila.</p></li>
+  <li><b>Pubblica</b><p>Di nuovo in Apps Script: <span class="kbd">Esegui il deployment → Gestisci deployment</span>, clicca la matita, alla voce Versione scegli <span class="kbd">Nuova versione</span> e premi <span class="kbd">Esegui il deployment</span>. Il link sui telefoni resta lo stesso.</p></li>
+</ol>
+<p class="note">Fatto. Riapri <a href="./">la libreria</a>: l'avviso in alto sparisce. Le prossime novità di solito arriveranno da sole.</p>
+<footer><a href="./">Torna alla libreria</a></footer>
+</div>
+<script src="aggiorna.js"></script>
+</body>
+</html>
