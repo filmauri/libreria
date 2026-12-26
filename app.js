@@ -94,7 +94,7 @@ function spokenDigits(text) {
 
 /* ---------- stato ---------- */
 const S = {cfg: LS.get('lib.cfg', null), demo: false, me: LS.get('lib.me', ''), tab: LS.get('lib.tab', 'libreria'),
-  books: [], loans: [], members: [], shelves: [], categories: null, catF: '', addCats: LS.get('lib.addCats', []), byId: new Map(), loanOf: new Map(),
+  books: [], loans: [], members: [], shelves: [], categories: null, catF: [], addCats: LS.get('lib.addCats', []), byId: new Map(), loanOf: new Map(),
   q: '', avail: 'all', shelfF: '', langF: '', sort: LS.get('lib.sort', 'author'), view: LS.get('lib.view', 'grid'),
   loanF: '', addShelf: LS.get('lib.addShelf', ''), loaded: false, offline: false, lastLoad: 0};
 
@@ -266,8 +266,8 @@ function libList() {
   if (S.avail === 'home') l = l.filter(b => !S.loanOf.has(b.id)); else if (S.avail === 'lent') l = l.filter(b => S.loanOf.has(b.id));
   if (S.shelfF) l = l.filter(b => (b.shelf || '') === (S.shelfF === '—' ? '' : S.shelfF));
   if (S.langF) l = l.filter(b => (b.lang || '') === S.langF);
-  if (S.catF && !categoriesAll().includes(S.catF) && S.catF !== '—') S.catF = '';
-  if (S.catF) l = l.filter(b => S.catF === '—' ? !b.categories.length : b.categories.includes(S.catF));
+  S.catF = S.catF.filter(c => c === '—' ? S.books.some(b => !b.categories.length) : categoriesAll().includes(c));
+  if (S.catF.length) l = l.filter(b => S.catF.some(c => c === '—' ? !b.categories.length : b.categories.includes(c)));
   const terms = fold(S.q).trim().split(/\s+/).filter(Boolean).map(t => /^[\d-]+$/.test(t) ? t.replace(/-/g, '') : t);
   const n = /\d/.test(S.q) && (normIsbn(S.q) || normIsbn(spokenDigits(S.q)));
   if (n) l = l.filter(b => b.isbn === n); else if (terms.length) l = l.filter(b => terms.every(t => b._hay.includes(t)));
@@ -282,20 +282,23 @@ function renderLib() {
     v.innerHTML = `<h1 class="large">Libreria</h1><p class="sub" id="libSub"></p>
     <div class="sf">${ICON.search}<input id="q" type="search" placeholder="Titolo, autore, ISBN, scaffale" autocomplete="off" aria-label="Cerca nella libreria"><button type="button" class="sclear" id="qClear" aria-label="Cancella" hidden>${ICON.clear}</button></div>
     <div class="tools"><div class="seg" id="availSeg" role="radiogroup" aria-label="Disponibilità" style="--n:3;--i:0"><i class="thumb"></i><button type="button" role="radio" data-v="all" aria-checked="true">Tutti</button><button type="button" role="radio" data-v="home" aria-checked="false">In casa</button><button type="button" role="radio" data-v="lent" aria-checked="false">Prestati</button></div>
-    <button type="button" class="pd" id="catPd"></button><button type="button" class="pd" id="shelfPd"></button><button type="button" class="pd" id="langPd"></button><button type="button" class="ibs" id="sortBtn" aria-label="Ordina e visualizza">${ICON.sort}</button></div>
-    <div id="libNotice"></div><div id="libBody"></div>`;
+    <button type="button" class="pd" id="shelfPd"></button><button type="button" class="pd" id="langPd"></button><button type="button" class="ibs" id="sortBtn" aria-label="Ordina e visualizza">${ICON.sort}</button></div>
+    <div class="chips" id="catBar" role="group" aria-label="Categorie" hidden></div><div id="libNotice"></div><div id="libBody"></div>`;
     $('#q', v).addEventListener('input', e => { S.q = e.target.value; $('#qClear').hidden = !S.q; renderLib(); });
     $('#qClear').onclick = () => { S.q = ''; $('#q').value = ''; $('#qClear').hidden = true; renderLib(); $('#q').focus(); };
     $('#availSeg').onclick = e => { const b = e.target.closest('[data-v]'); if (b) { S.avail = b.dataset.v; setSeg($('#availSeg'), S.avail); renderLib(); } };
-    $('#catPd').onclick = e => popMenu(e.currentTarget, [{label: 'Tutte le categorie', on: !S.catF, fn: () => { S.catF = ''; renderLib(); }}, ...categoriesAll().map(c => ({label: `${c} (${S.books.filter(b => b.categories.includes(c)).length})`, on: S.catF === c, fn: () => { S.catF = c; renderLib(); }})), {label: `Senza categoria (${S.books.filter(b => !b.categories.length).length})`, on: S.catF === '—', fn: () => { S.catF = '—'; renderLib(); }}]);
+    $('#catBar').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; const c = b.dataset.f; S.catF = !c ? [] : S.catF.includes(c) ? S.catF.filter(x => x !== c) : [...S.catF, c]; renderLib(); };
     $('#shelfPd').onclick = e => popMenu(e.currentTarget, [{label: 'Tutti gli scaffali', on: !S.shelfF, fn: () => { S.shelfF = ''; renderLib(); }}, ...shelvesAll().map(s => ({label: `${s || 'Senza scaffale'} (${S.books.filter(b => (b.shelf || '') === s).length})`, on: S.shelfF === (s || '—'), fn: () => { S.shelfF = s || '—'; renderLib(); }}))]);
     $('#langPd').onclick = e => popMenu(e.currentTarget, [{label: 'Tutte le lingue', on: !S.langF, fn: () => { S.langF = ''; renderLib(); }}, ...[...new Set(S.books.map(b => b.lang).filter(Boolean))].sort().map(l => ({label: l, on: S.langF === l, fn: () => { S.langF = l; renderLib(); }}))]);
     $('#sortBtn').onclick = e => popMenu(e.currentTarget, [{head: 'Ordina per'}, ...[['author', 'Autore'], ['title', 'Titolo'], ['recent', 'Aggiunti di recente']].map(([k, l]) => ({label: l, on: S.sort === k, fn: () => { S.sort = k; LS.set('lib.sort', k); renderLib(); }})), {head: 'Mostra'}, ...[['grid', 'Copertine'], ['list', 'Elenco']].map(([k, l]) => ({label: l, on: S.view === k, fn: () => { S.view = k; LS.set('lib.view', k); renderLib(); }}))]);
   }
   const n = S.books.length;
   $('#libSub').textContent = !S.loaded ? 'Apro la libreria…' : `${plural(n, 'libro', 'libri')}${list.length !== n ? ` · ${list.length} mostrati` : ''}`;
-  $('#catPd').className = 'pd' + (S.catF ? ' on' : ''); $('#catPd').innerHTML = `<span>${esc(S.catF ? (S.catF === '—' ? 'Senza categoria' : S.catF) : 'Categoria')}</span>${ICON.down}`;
-  $('#catPd').hidden = !categoriesAll().length;
+  const bar = $('#catBar'), cats = categoriesAll(), x = bar.scrollLeft;
+  const toggle = (f, label, on) => `<button type="button" class="pd${on ? ' on' : ''}" data-f="${esc(f)}" aria-pressed="${on}">${esc(label)}</button>`;
+  bar.hidden = !cats.length;
+  bar.innerHTML = toggle('', 'Tutte', !S.catF.length) + cats.map(c => toggle(c, c, S.catF.includes(c))).join('') + (S.books.some(b => !b.categories.length) ? toggle('—', 'Senza categoria', S.catF.includes('—')) : '');
+  bar.scrollLeft = x;
   $('#shelfPd').className = 'pd' + (S.shelfF ? ' on' : ''); $('#shelfPd').innerHTML = `<span>${esc(S.shelfF ? (S.shelfF === '—' ? 'Senza scaffale' : S.shelfF) : 'Scaffale')}</span>${ICON.down}`;
   $('#langPd').className = 'pd' + (S.langF ? ' on' : ''); $('#langPd').innerHTML = `<span>${esc(S.langF || 'Lingua')}</span>${ICON.down}`;
   $('#langPd').hidden = new Set(S.books.map(b => b.lang).filter(Boolean)).size < 2 && !S.langF;
@@ -1096,7 +1099,7 @@ function openCategories() {
   $('#mBody').onsubmit = async e => {
     e.preventDefault(); const f = e.target, n = cleanCat(f.n.value), from = f.dataset.ren;
     if (from === undefined) { if (!n) return; if (categoriesAll().some(c => fold(c) === fold(n))) return toast('C\'è già'); await act('addCategory', {name: n}, `${n} aggiunta`).catch(() => {}); return draw(); }
-    if (n && n !== from) { try { await act('renameCategory', {name: from, to: n}, 'Rinominata'); } catch { return; } if (S.catF === from) S.catF = n; setAddCats(S.addCats.map(c => c === from ? n : c)); }
+    if (n && n !== from) { try { await act('renameCategory', {name: from, to: n}, 'Rinominata'); } catch { return; } S.catF = S.catF.map(c => c === from ? n : c); setAddCats(S.addCats.map(c => c === from ? n : c)); }
     editing = ''; draw(); renderAll();
   };
   $('#mBody').onclick = async e => {
